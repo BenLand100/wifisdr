@@ -111,6 +111,7 @@ Comprehensive technical specifications, pin tables, timing closure details, and 
 * [`docs/HARDWARE_WIRING.md`](docs/HARDWARE_WIRING.md): Master pinout, MRCC dedicated clock routing, and grounding guidance.
 * [`docs/FPGA_AND_STREAMING_ARCHITECTURE.md`](docs/FPGA_AND_STREAMING_ARCHITECTURE.md): Gateware block design, CDC Gray FIFO, AXI DMA HP0, timing closure (+0.265 ns WNS), and build quirks.
 * [`docs/LINUX_HOST_AND_STREAMING.md`](docs/LINUX_HOST_AND_STREAMING.md): Linux device tree, 256 MiB DMA ring buffer driver, CLI tools, and `rtl_tcp` network streaming protocol.
+* [`docs/MICROZED_BOOT_AND_ROOTFS_GUIDE.md`](docs/MICROZED_BOOT_AND_ROOTFS_GUIDE.md): MicroZed OS & RootFS deployment guide (Pre-built BSPs, Buildroot, PetaLinux, BootGen `BOOT.BIN`, and SD boot jumpers).
 
 ---
 

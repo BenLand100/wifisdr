@@ -1,0 +1,18 @@
+// =============================================================================
+// Xilinx BootGen Image Description File (.bif) for MicroZed WiFiSDR
+//
+// Usage:
+//   bootgen -image os/boot/bootgen.bif -arch zynq -o outputs/BOOT.BIN -w
+// =============================================================================
+
+the_ROM_image:
+{
+    // First Stage Bootloader (initializes PS MIO, PLLs, and DDR3 timings)
+    [bootloader] os/boot/fsbl.elf
+
+    // WiFiSDR FPGA Bitstream (deserializer, depacker, AXI DMA to HP0)
+    outputs/wifisdr.bit
+
+    // U-Boot Second Stage Bootloader (loads uImage and devicetree.dtb from SD)
+    os/boot/u-boot.elf
+}
