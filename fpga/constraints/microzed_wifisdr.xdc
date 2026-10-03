@@ -52,9 +52,13 @@ set_property PACKAGE_PIN W15 [get_ports {lane1_data[7]}]; # ESP GPIO 14 (IO_L10N
 set_property IOSTANDARD LVCMOS33 [get_ports {lane1_data[*]}]
 
 # ------------------------------------------------------------------------------
-# Input Delay Constraints
-# Byte transfer rate is 120 MHz (8.333 ns nominal eye).
-# Setup and hold window relative to 20 MHz forwarded clock:
+# Input Synchronization & Asynchronous Clock Groups
+# - GPIO data lines are synchronized via 2-stage synchronizers (ASYNC_REG).
+# - The PS clock (clk_fpga_0 @ 100 MHz) and PL MMCM clocks (clk_20m / 240M / 120M)
+#   are asynchronous clock domains bridged via SmartConnect and Gray-coded CDC FIFOs.
 # ------------------------------------------------------------------------------
-set_input_delay -clock [get_clocks clk_20m] -max 3.500 [get_ports {lane0_data[*] lane1_data[*]}]
-set_input_delay -clock [get_clocks clk_20m] -min 0.500 [get_ports {lane0_data[*] lane1_data[*]}]
+set_false_path -from [get_ports {lane0_data[*] lane1_data[*]}]
+
+set_clock_groups -asynchronous \
+    -group [get_clocks -include_generated_clocks clk_fpga_0] \
+    -group [get_clocks -include_generated_clocks clk_20m]

@@ -49,10 +49,10 @@ module wifisdr_cdc_fifo #(
     end
 
     // Write logic
-    wire [ADDR_WIDTH:0] wr_bin_next  = wr_bin + (wr_en & ~wr_full);
+    wire [ADDR_WIDTH:0] wr_bin_next  = wr_bin + 1'b1;
     wire [ADDR_WIDTH:0] wr_gray_next = wr_bin_next ^ (wr_bin_next >> 1);
 
-    assign wr_full = (wr_gray_next == {~rd_gray_sync2[ADDR_WIDTH:ADDR_WIDTH-1], rd_gray_sync2[ADDR_WIDTH-2:0]});
+    assign wr_full = (wr_gray == {~rd_gray_sync2[ADDR_WIDTH:ADDR_WIDTH-1], rd_gray_sync2[ADDR_WIDTH-2:0]});
 
     always @(posedge wr_clk or posedge wr_rst) begin
         if (wr_rst) begin
@@ -79,7 +79,7 @@ module wifisdr_cdc_fifo #(
     end
 
     // Read logic
-    wire [ADDR_WIDTH:0] rd_bin_next  = rd_bin + (rd_en & ~rd_empty);
+    wire [ADDR_WIDTH:0] rd_bin_next  = rd_bin + 1'b1;
     wire [ADDR_WIDTH:0] rd_gray_next = rd_bin_next ^ (rd_bin_next >> 1);
 
     assign rd_empty = (rd_gray == wr_gray_sync2);

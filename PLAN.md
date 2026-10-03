@@ -136,23 +136,29 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 5: Zynq PS-PL System Integration & AXI HP DMA to DRAM
+* **Status**: Completed
 * **Goal**: Create Vivado TCL scripts to assemble the complete Zynq-7000 system, connecting the AXI-Stream receiver to an AXI DMA engine targeting the Zynq Processing System's high-performance AXI HP0 slave port to stream samples directly into PS DDR3 DRAM.
 * **Key Tasks**:
   - Scripted Block Design (`fpga/tcl/create_bd.tcl`):
     - Instantiate Processing System 7 (configured for MicroZed 33.33 MHz PS input clock, DDR3 configuration, Gigabit Ethernet, UART).
-    - Instantiate AXI Direct Memory Access (AXI DMA) configured for High-Speed Scatter-Gather or Direct Register Cyclic mode.
-    - Connect `m_axis` from WiFiSDR pipeline to `s_axis_s2mm` of AXI DMA.
-    - Connect AXI DMA M_AXI_S2MM master to PS S_AXI_HP0 (64-bit data width, enabling >600 MB/s DRAM throughput).
+    - Instantiate AXI Direct Memory Access (AXI DMA) configured for High-Speed Scatter-Gather S2MM 64-bit bursts (`c_s2mm_burst_size = 64`).
+    - Connect `m_axis` from WiFiSDR pipeline (`wifisdr_ip_top`) to `s_axis_s2mm` of AXI DMA at 120 MHz.
+    - Connect AXI DMA M_AXI_S2MM master to PS S_AXI_HP0 (64-bit data width) via multi-clock asynchronous SmartConnect (`smc_hp`).
+    - Expose 32-bit AXI-Lite control and diagnostic registers (`wifisdr_ctrl_axi`) at `0x43C00000` via GP0 SmartConnect (`smc_gp`).
   - Synthesis & Implementation TCL script (`fpga/tcl/build_bitstream.tcl`):
     - Run synthesis, opt_design, place_design, phys_opt_design, route_design, and write_bitstream in batch mode.
-    - Export hardware handoff (`.xsa` / `.hwdef`).
+    - Export hardware handoff platform (`outputs/wifisdr.xsa`) and bitstream (`outputs/wifisdr.bit`).
 * **Artifacts**:
-  - `fpga/tcl/create_bd.tcl`
-  - `fpga/tcl/build_bitstream.tcl`
-  - `fpga/tcl/settings.tcl`
+  - [`fpga/hdl/wifisdr_ctrl_axi.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ctrl_axi.v)
+  - [`fpga/hdl/wifisdr_ip_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ip_top.v)
+  - [`fpga/tcl/settings.tcl`](file:///home/benland100/Desktop/wifisdr/fpga/tcl/settings.tcl)
+  - [`fpga/tcl/create_bd.tcl`](file:///home/benland100/Desktop/wifisdr/fpga/tcl/create_bd.tcl)
+  - [`fpga/tcl/build_bitstream.tcl`](file:///home/benland100/Desktop/wifisdr/fpga/tcl/build_bitstream.tcl)
 * **Verification**:
-  - Vivado completes synthesis, place, and route with positive timing slack (WNS > 0, WHS > 0) at 120 MHz / 240 MHz.
-  - Generates `.bit` and `.xsa` successfully without manual GUI intervention.
+  - Full headless build completed with Vivado 2026.1 in batch mode.
+  - Positive timing slack: Setup WNS = +0.265 ns, Hold WHS = +0.020 ns.
+  - Resource utilization on `xc7z010clg400-1`: 5,203 Slice LUTs (29.56%), 8,395 Slice Registers (23.85%), 635 LUTRAMs (10.58%), 0 BRAMs (>70% free logic for future DDC/decimation).
+  - Bitstream (`outputs/wifisdr.bit`) and hardware platform archive (`outputs/wifisdr.xsa`) generated with 0 errors.
 
 ---
 

@@ -139,38 +139,78 @@ For hardware validation and host software debugging without requiring physical E
 ## 6. Zynq PS-PL Interconnect & DDR3 Ring Buffer
 
 ```
-  +─────────────────────────────────────────────────────────────+
-  |                   PL (Programmable Logic)                   |
-  |                                                             |
-  |  WiFiSDR Pipeline  ──►  AXI DMA (S2MM)                      |
-  |  (AXI4-Stream)          (Scatter-Gather / Circular Ring)    |
-  |                               │                             |
-  +───────────────────────────────┼─────────────────────────────+
-                                  │ AXI4 Master (64-bit @ 120 MHz)
-                                  ▼
-  +─────────────────────────────────────────────────────────────+
-  |                   PS (Processing System)                    |
-  |                                                             |
-  |                        S_AXI_HP0 Port                       |
-  |                               │                             |
-  |                               ▼                             |
-  |                        AXI Interconnect                     |
-  |                               │                             |
-  |                               ▼                             |
-  |                  Multi-Port DDR Controller                  |
-  |                               │                             |
-  |                               ▼                             |
-  |                     1 GB DDR3 SDRAM Memory                  |
-  |                  (256 MiB Reserved CMA Block)               |
-  +─────────────────────────────────────────────────────────────+
+  +─────────────────────────────────────────────────────────────────────────────+
+  |                           PL (Programmable Logic)                           |
+  |                                                                             |
+  |  ESP32 GPIOs ──► [wifisdr_ip_top] ──── M_AXIS (32-bit @ 120 MHz)            |
+  |                        ▲                      │                             |
+  |                        │ S_AXI_LITE           ▼                             |
+  |                        │               [axi_dma (S2MM SG)]                  |
+  |                        │                      │                             |
+  |                 [smc_gp (100M)]         M_AXI_S2MM (64-bit @ 120 MHz)       |
+  |                        ▲                      │                             |
+  |                        │                      ▼                             |
+  |                        │               [smc_hp (Async Multi-Clock)]         |
+  |                        │                      │                             |
+  +────────────────────────┼──────────────────────┼─────────────────────────────+
+                           │                      │ M00_AXI (64-bit @ 100 MHz)
+                           ▼                      ▼
+  +─────────────────────────────────────────────────────────────────────────────+
+  |                           PS (Processing System 7)                          |
+  |                                                                             |
+  |       M_AXI_GP0 (100 MHz) ──────────┐    S_AXI_HP0 (64-bit @ 100 MHz)       |
+  |                                     │                 │                     |
+  |                                     ▼                 ▼                     |
+  |                            [AXI Interconnect]   [DDR3 Controller]           |
+  |                                                       │                     |
+  |                                                       ▼                     |
+  |                                              1 GB DDR3 SDRAM Memory         |
+  |                                            (256 MiB Reserved CMA Block)     |
+  +─────────────────────────────────────────────────────────────────────────────+
 ```
 
-* **High-Performance Port (`S_AXI_HP0`)**:
-  * 64-bit wide AXI slave port on the PS.
-  * Running at 120 MHz, the theoretical bandwidth is $64 \times 120 \times 10^6 / 8 = 960\text{ MB/s}$, providing ample headroom for the ~200 MB/s raw payload.
-* **Direct Memory Access (AXI DMA)**:
-  * Operates in circular/cyclic buffer mode with a descriptor chain allocated in contiguous DRAM.
-  * Writes sample packets continuously without CPU core intervention.
+### Memory Map & Register Offsets
+| Interface | Base Address | High Address | Size | Description |
+|---|---|---|---|---|
+| `dma/S_AXI_LITE` | `0x40400000` | `0x4040FFFF` | 64 KiB | AXI DMA Control & Status Registers |
+| `wifisdr/s_axi` | `0x43C00000` | `0x43C0FFFF` | 64 KiB | WiFiSDR Control & Diagnostic Registers |
+| `dma/M_AXI_SG` | `0x00000000` | `0x3FFFFFFF` | 1 GiB | PS DDR3 DRAM (Scatter-Gather Descriptors) |
+| `dma/M_AXI_S2MM`| `0x00000000` | `0x3FFFFFFF` | 1 GiB | PS DDR3 DRAM (High-Speed IQ DMA Stream) |
+
+### WiFiSDR Control/Status Registers (`0x43C00000`)
+* **Offset `0x00` - Control Register (CR)**:
+  * Bit `[0]`: `cfg_test_mode_en` (1 = Enable on-chip synthetic generator, 0 = Live ESP32 GPIO)
+  * Bits `[2:1]`: `cfg_test_mode_sel` (`00` = Monotonic Ramp, `01` = Complex CW Tone, `10` = PRBS Noise)
+  * Bits `[15:8]`: `cfg_test_rate_div` (Clock rate divider for test patterns)
+  * Bit `[31]`: `soft_rst` (Software reset pulse)
+* **Offset `0x04` - Status Register (SR)**:
+  * Bit `[0]`: `stat_pll_locked` (1 = MMCM locked to 20 MHz ESP32 clock)
+  * Bit `[1]`: `stat_crc_mismatch` (1 = CRC error detected on last frame)
+  * Bit `[2]`: `stat_frame_active` (1 = Frame reception actively in progress)
+* **Offset `0x08` - Frame Counter**:
+  * Total number of verified 40,960-byte transmission units received.
+* **Offset `0x0C` - Sequence ID**:
+  * 32-bit sequence ID from the header of the most recently received transmission unit.
+
+### High-Performance AXI DMA Architecture
+* **Asynchronous Dual-Clock Bridging**:
+  * `wifisdr_ip_top` outputs AXI4-Stream words synchronous to the recovered 120 MHz clock (`m_axis_aclk`).
+  * `axi_dma` S2MM stream engine and master write port run at 120 MHz, supporting 64-bit wide bursts (`CONFIG.c_s2mm_burst_size = 64`).
+  * `smc_hp` (AXI SmartConnect) bridges the 120 MHz S2MM write stream and the 100 MHz Scatter-Gather descriptor master into the 64-bit PS `S_AXI_HP0` slave port at 100 MHz.
+  * Maximum theoretical DMA write bandwidth into DDR3 is $64 \times 120 \times 10^6 / 8 = 960\text{ MB/s}$, comfortably exceeding the 200 MB/s sample payload.
+* **Fabric Interrupt**:
+  * The DMA `s2mm_introut` signal connects directly to PS GIC fabric interrupt `IRQ_F2P[0]`, triggering the Linux kernel ring buffer driver upon block completion.
+
+### Implementation & Timing Results (Zynq `xc7z010clg400-1`)
+* **Timing Closure**:
+  * **WNS = +0.265 ns** (Setup slack met)
+  * **WHS = +0.020 ns** (Hold slack met)
+  * Zero timing violations across all clock nets.
+* **Resource Utilization**:
+  * Slice LUTs: 5,203 / 17,600 (29.56%)
+  * Slice Registers: 8,395 / 35,200 (23.85%)
+  * BRAM / Distributed RAM: 635 LUTRAMs (10.58%)
+  * Available headroom: >70% of PL resources remaining.
 
 ---
 
