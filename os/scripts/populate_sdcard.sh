@@ -40,8 +40,6 @@ if [ -z "${BOOT_MOUNT}" ]; then
         "/run/media/${CURRENT_USER}/boot"
         "/media/${CURRENT_USER}/BOOT"
         "/media/${CURRENT_USER}/boot"
-        "/mnt/BOOT"
-        "/mnt/boot"
     )
     BOOT_MOUNT=$(autodetect_mount "${BOOT_CANDIDATES[@]}" || true)
 fi
@@ -52,7 +50,6 @@ if [ -z "${ROOTFS_MOUNT}" ]; then
         "/run/media/${CURRENT_USER}/ROOTFS"
         "/media/${CURRENT_USER}/rootfs"
         "/media/${CURRENT_USER}/ROOTFS"
-        "/mnt/rootfs"
     )
     ROOTFS_MOUNT=$(autodetect_mount "${ROOTFS_CANDIDATES[@]}" || true)
 fi
