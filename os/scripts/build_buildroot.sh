@@ -36,6 +36,12 @@ fi
 
 cd "${BUILDROOT_DIR}"
 
+# Patch host-tar for compatibility with modern host libacl >= 2.3.2
+sed -i 's|HOST_TAR_CONF_OPTS = --without-selinux.*|HOST_TAR_CONF_OPTS = --without-selinux --without-posix-acls --without-xattrs|' "${BUILDROOT_DIR}/package/tar/tar.mk" || true
+
+# Force GNU C17 on modern host compilers (GCC 15/16 default to C23 which breaks older gnulib)
+sed -i 's|HOST_CFLAGS   ?= -O2.*|HOST_CFLAGS   ?= -O2 -std=gnu17|' "${BUILDROOT_DIR}/package/Makefile.in" || true
+
 # 2. Apply MicroZed baseline configuration
 echo "[2/6] Loading zynq_microzed_defconfig..."
 make zynq_microzed_defconfig
