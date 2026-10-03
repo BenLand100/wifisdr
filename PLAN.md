@@ -20,31 +20,40 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ## Step Breakdown
 
 ```
-  [Step 1] Project Foundation, Repo Setup & Architecture
+  [Step 1] Project Foundation, Repo Setup & Architecture (Completed)
      │
      ▼
-  [Step 2] Hardware Pinout Specification & Master XDC Constraints
+  [Step 2] Hardware Pinout Specification & Master XDC Constraints (Completed)
      │
      ▼
-  [Step 3] ESP32-S3 Dual-Core Firmware & I2S Forwarded Clock
+  [Step 3] ESP32-S3 Dual-Core Firmware & I2S Forwarded Clock (Completed)
      │
      ▼
-  [Step 4] FPGA PL Deserializer, Depacker & MMCM Clocking Core
+  [Step 4] FPGA PL Deserializer, Depacker & MMCM Clocking Core (Completed)
      │
      ▼
-  [Step 5] Zynq PS-PL System Integration & AXI HP DMA to DRAM
+  [Step 5] Zynq PS-PL System Integration & AXI HP DMA to DRAM (Completed)
      │
      ▼
-  [Step 6] Lightweight Linux OS & Kernel/UIO Ring Buffer Driver
+  [Step 6] Lightweight Linux OS & Kernel/UIO Ring Buffer Driver (Completed)
      │
      ▼
-  [Step 7] High-Throughput `rtl_tcp` Server Daemon for Host SDRs
+  [Step 7] High-Throughput `rtl_tcp` Server Daemon for Host SDRs (Completed)
      │
      ▼
-  [Step 8] End-to-End System Validation, CRC Checks & Tuning
+  [Step 8] MicroZed OS Build & SD Card Population via Buildroot (Completed)
+     │
+     ▼
+  [Step 9] Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem
+     │
+     ▼
+  [Step 10] Hardware Assembly, First Boot & Remote SSH Connection
+     │
+     ▼
+  [Step 11] End-to-End System Validation, CRC Checks & Tuning
      │
      ▼ (Stretch Goal)
-  [Step 9] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
+  [Step 12] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
 ```
 
 ---
@@ -218,7 +227,80 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
-### Step 8: End-to-End System Validation, CRC Checks & Tuning
+### Step 8: MicroZed OS Build & SD Card Population via Buildroot
+* **Status**: Completed
+* **Goal**: Automate building the MicroZed Linux OS from source using mainline Buildroot, compile device trees and kernel fragments with UIO and CMA support, and provide an automated deployment script to populate `/media/$USER/BOOT` and `/media/$USER/rootfs` MicroSD card mounts.
+* **Key Tasks**:
+  - Mainline Buildroot Setup & Automated Compilation (`os/scripts/build_buildroot.sh`):
+    - Configure for `zynq_microzed_defconfig`.
+    - Apply Linux kernel config fragments for UIO (`CONFIG_UIO=y`, `CONFIG_UIO_PDRV_GENIRQ=y`), DMA memory allocation (`CONFIG_CMA=y`), and 256 MiB CMA size.
+    - Enable Dropbear SSH and Busybox target packages.
+    - Compile Linux kernel (`uImage`), U-Boot (`u-boot.elf`), and rootfs archive (`rootfs.tar`).
+  - Standalone Device Tree Overlay (`os/devicetree/zynq-microzed-wifisdr.dts`):
+    - Carve out 256 MiB reserved uncached DMA buffer (`0x30000000`–`0x3FFFFFFF`).
+    - Declare UIO nodes for AXI DMA engine (`0x40400000`) and WiFiSDR control registers (`0x43C00000`).
+    - Configure Gigabit Ethernet (`gem0`) and Marvell PHY.
+  - Automated SD Card Mount Populator (`os/scripts/populate_sdcard.sh`):
+    - Autodetect `/media/$USER/BOOT` and `/media/$USER/rootfs` mounts (or accept user-specified paths).
+    - Stage `BOOT.BIN`, `uImage`, `devicetree.dtb`, and `uEnv.txt` into Partition 1 (FAT32).
+    - Unpack `rootfs.tar` onto Partition 2 (ext4), copy cross-compiled WiFiSDR CLI utilities and server (`wifisdr-*`, `rtl_tcp_server`) into `/usr/bin/`, and register the startup service `/etc/init.d/S90wifisdr`.
+* **Artifacts**:
+  - [`os/scripts/build_buildroot.sh`](file:///home/benland100/Desktop/wifisdr/os/scripts/build_buildroot.sh)
+  - [`os/scripts/populate_sdcard.sh`](file:///home/benland100/Desktop/wifisdr/os/scripts/populate_sdcard.sh)
+  - [`os/devicetree/zynq-microzed-wifisdr.dts`](file:///home/benland100/Desktop/wifisdr/os/devicetree/zynq-microzed-wifisdr.dts)
+  - [`docs/MICROZED_BOOT_AND_ROOTFS_GUIDE.md`](file:///home/benland100/Desktop/wifisdr/docs/MICROZED_BOOT_AND_ROOTFS_GUIDE.md)
+* **Verification**:
+  - `build_buildroot.sh` validated for config fragment generation, kernel compilation, and cross-compilation pipeline.
+  - `populate_sdcard.sh` tested and validated on simulated dual-partition mounts; permissions, directory hierarchy, and binary installations verified with zero errors.
+
+---
+
+### Step 9: Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem
+* **Status**: Pending
+* **Goal**: Build and program the bare-metal dual-core firmware image onto the ESP32-S3 module via USB/UART using `esptool.py`, verifying the 20 MHz forwarded clock output and UART control responsiveness.
+* **Key Tasks**:
+  - Build `wifisdr_esp32.bin` from bare-metal C and Xtensa LX7 assembly sources (`esp32/src/main.c`, `capture.c`, `radio.c`, `clock_out.c`, `transmit.S`) with strict SRAM bank isolation (`esp32/memory.ld`).
+  - Create turnkey flashing helper script [`esp32/flash.sh`](file:///home/benland100/Desktop/wifisdr/esp32/flash.sh) with port autodetection and manual override options.
+  - Flash the target ESP32-S3 module via `esptool.py write_flash 0x0 ...`.
+  - Validate standby startup state: verify that ESP32 boots in idle standby, awaiting serial `START` command, and responds with `OK` over UART.
+  - Verify that PL reset pin `U13` (connected to ESP32 `EN`/`CHIP_PU`) can pulse and hold the ESP32 in reset.
+* **Artifacts**:
+  - [`esp32/flash.sh`](file:///home/benland100/Desktop/wifisdr/esp32/flash.sh)
+  - [`esp32/Makefile`](file:///home/benland100/Desktop/wifisdr/esp32/Makefile)
+  - [`docs/ESP32_FLASHING_GUIDE.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32_FLASHING_GUIDE.md)
+* **Verification**:
+  - Successful programming via `esptool.py` with zero verification checksum errors.
+  - 20.000 MHz forwarded clock toggles on GPIO 41 when acquisition starts.
+
+---
+
+### Step 10: Hardware Assembly, First Boot & Remote SSH Connection
+* **Status**: Pending
+* **Goal**: Assemble the physical hardware stack (ESP32-S3 wired to MBCC-BK0 Header J5 Bank 34, MicroZed jumpers configured for SD boot, Ethernet connected), boot into Linux from the populated MicroSD card, and establish remote terminal access over SSH.
+* **Key Tasks**:
+  - Hardware Assembly & Jumper Verification:
+    - Verify MBCC-BK0 Bank 34 VCCO jumper is set to **3.3V** (`LVCMOS33`).
+    - Verify MicroZed boot mode jumpers: `JP1 = 1-2 (GND)`, `JP2 = 2-3 (3.3V)`, `JP3 = 2-3 (3.3V)`.
+    - Connect 16-bit parallel bus, forwarded clock (`GPIO 41` -> `U18`), UART (`GPIO 44/43` -> `U14/U15`), and reset (`EN` -> `U13`).
+  - MicroSD Card Insertion & First Power-On:
+    - Insert SD card populated by `populate_sdcard.sh` into MicroZed slot.
+    - Connect Micro-USB power and Cat5e/Cat6 Ethernet to local network router or host PC.
+    - Power on board; observe PS Power Good LED and PL Done LED illuminating.
+  - Network & Remote SSH Connectivity:
+    - MicroZed boots via U-Boot -> Linux kernel with UIO drivers -> S90wifisdr initialization.
+    - Verify IP acquisition (DHCP or fallback `192.168.1.100`).
+    - Connect via SSH: `ssh root@<microzed_ip>` (password: `root`).
+    - Execute initial sanity inspection on target: `wifisdr-diag` and `wifisdr-ctl --status`.
+* **Artifacts**:
+  - [`docs/HARDWARE_ASSEMBLY_AND_BRINGUP.md`](file:///home/benland100/Desktop/wifisdr/docs/HARDWARE_ASSEMBLY_AND_BRINGUP.md)
+* **Verification**:
+  - MicroZed boots cleanly into Buildroot Linux prompt within 3 seconds.
+  - SSH connection established over local network.
+  - `wifisdr-diag` executes on target hardware and confirms AXI-Lite and AXI DMA register mapping.
+
+---
+
+### Step 11: End-to-End System Validation, CRC Checks & Tuning
 * **Goal**: Validate continuous streaming integrity, benchmark sustained data rate across the full chain (ESP32-S3 -> PL -> DRAM -> PS -> Ethernet), and calibrate RF performance.
 * **Key Tasks**:
   - End-to-end CRC check: verify that link units match CRC between ESP32 transmitter, FPGA depacker, and host software.
@@ -235,7 +317,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
-### Step 9 (Stretch Goal): PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
+### Step 12 (Stretch Goal): PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
 * **Goal**: Implement digital down-conversion and decimation filters directly in the Zynq PL to downsample the 80 MSPS wideband stream into narrowband channels (e.g. 10 MSPS, 5 MSPS, 2.5 MSPS, 1 MSPS, 250 ksps) with high SNR and reduced network throughput.
 * **Key Tasks**:
   - Programmable NCO (Direct Digital Synthesizer) & complex multiplier in PL for fine frequency shifting within the 80 MHz capture window.
