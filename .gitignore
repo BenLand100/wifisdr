@@ -1,0 +1,53 @@
+# Build and temporary files
+build/
+bin/
+dist/
+*.o
+*.a
+*.so
+*.elf
+*.bin
+*.hex
+
+# Vivado generated files
+.Xil/
+*.jou
+*.log
+*.pb
+*.str
+*.dcp
+*.bit
+*.hwh
+*.xsa
+*.sysdef
+hd_visual/
+vivado*.str
+vivado*.jou
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+*.srcs/
+*.cache/
+*.gen/
+
+# ESP-IDF
+sdkconfig.old
+dependencies.lock
+managed_components/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# System / Editor
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

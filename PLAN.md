@@ -1,0 +1,226 @@
+# WiFiSDR Master Execution Plan
+
+This document serves as the persistent, detailed project roadmap for **WiFiSDR**: streaming 80 MSPS raw baseband I/Q data from an ESP32-S3 radio to a Xilinx Zynq-7000 MicroZed via an MBCC-BK0 carrier board, storing samples in PS DRAM, and exposing them over Ethernet via an `rtl_tcp` server.
+
+---
+
+## Development Principles & Git Strategy
+
+1. **Atomic Step Progression**:
+   - Work is executed strictly one step at a time.
+   - Each completed step must meet its specific acceptance and verification criteria before moving to the next.
+   - At the conclusion of each step, a dedicated Git commit is created tracking only the necessary source code, configuration files, constraints, and scripts.
+2. **Zero Bloat Policy**:
+   - Binary bitstreams, intermediate Vivado files (`.Xil`, `.runs`, `.dcp`, `.jou`, `.log`), compiler object files, and temporary artifacts are never tracked in Git.
+   - All gateware must be 100% reproducible via reproducible Vivado TCL batch scripts.
+   - All firmware must be reproducible via standard build commands.
+
+---
+
+## Step Breakdown
+
+```
+  [Step 1] Project Foundation, Repo Setup & Architecture (Current)
+     │
+     ▼
+  [Step 2] Hardware Pinout Specification & Master XDC Constraints
+     │
+     ▼
+  [Step 3] ESP32-S3 Dual-Core Firmware & I2S Forwarded Clock
+     │
+     ▼
+  [Step 4] FPGA PL Deserializer, Depacker & MMCM Clocking Core
+     │
+     ▼
+  [Step 5] Zynq PS-PL System Integration & AXI HP DMA to DRAM
+     │
+     ▼
+  [Step 6] Lightweight Linux OS & Kernel/UIO Ring Buffer Driver
+     │
+     ▼
+  [Step 7] High-Throughput `rtl_tcp` Server Daemon for Host SDRs
+     │
+     ▼
+  [Step 8] End-to-End System Validation, CRC Checks & Tuning
+     │
+     ▼ (Stretch Goal)
+  [Step 9] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
+```
+
+---
+
+### Step 1: Project Repository Setup & Baseline Architecture
+* **Status**: Completed (in this step)
+* **Goal**: Establish the repository framework, define project architecture, document hardware interfacing advice in `Readme.md`, and establish this master execution roadmap in `PLAN.md`.
+* **Artifacts**:
+  - [`.gitignore`](file:///home/benland100/Desktop/wifisdr/.gitignore)
+  - [`Readme.md`](file:///home/benland100/Desktop/wifisdr/Readme.md)
+  - [`PLAN.md`](file:///home/benland100/Desktop/wifisdr/PLAN.md)
+* **Verification**:
+  - Clean git status with only necessary documentation and ignore rules staged.
+  - Architecture validated against eSpDR hardware specifications.
+
+---
+
+### Step 2: Hardware Pinout Specification & Master XDC Constraints
+* **Goal**: Finalize exact physical wiring between the ESP32-S3 module and the MBCC-BK0 carrier board headers (Bank 34 or Bank 35), and generate the Vivado Master XDC constraints file.
+* **Key Tasks**:
+  - Select target bank (Bank 34 via J5 header recommended).
+  - Verify jumper configuration for 3.3V VCCO rail (`LVCMOS33`).
+  - Pinpoint the exact MRCC clock-capable pin pair for ESP32 GPIO 41 (20 MHz clock).
+  - Allocate 16 continuous or grouped PL pins for Lane 0 (GPIO 4, 5, 6, 7, 15, 16, 17, 18) and Lane 1 (GPIO 3, 46, 9, 10, 11, 12, 13, 14).
+  - Create `fpga/constraints/microzed_wifisdr.xdc` defining package pins, I/O standards (`IOSTANDARD LVCMOS33`), slew rates, and clock definitions (`create_clock -period 50.000 [get_ports clk_20m]`).
+* **Artifacts**:
+  - `fpga/constraints/microzed_wifisdr.xdc`
+  - `docs/HARDWARE_WIRING.md` (Soldering instructions, pin-by-pin reference table, power & ground diagram)
+* **Verification**:
+  - Vivado XDC syntax check passes without warnings or syntax errors.
+  - Pin assignments verify that GPIO 41 maps to a valid `IO_LxxP_T..._MRCC_xx` pin.
+
+---
+
+### Step 3: ESP32-S3 Dual-Core Firmware & I2S Forwarded Clock
+* **Goal**: Implement the bare-metal C and Xtensa LX7 assembly firmware for the ESP32-S3 that captures 80 MSPS IQ from the internal baseband ADC and streams it over 16 dedicated GPIOs accompanied by the 20 MHz forwarded clock.
+* **Key Tasks**:
+  - Configure the ESP32-S3 RF PLL and undocumented baseband sample dump engine.
+  - Set up four 64 KiB rotating SRAM buffers to prevent writer-reader collision (320 MB/s raw dump).
+  - Implement custom linker script `esp32/memory.ld` separating instruction and data caches for Core 0 and Core 1 to prevent SRAM bank stall contention.
+  - Write assembly transmit kernel (`esp32/src/transmit.S`) utilizing Xtensa SIMD instructions to pack 16 IQ pairs into 40 bytes (200 MB/s payload) and output via `wur.gpio_out`.
+  - Configure ESP32-S3 hardware I2S peripheral to generate a steady 20.000 MHz master clock on GPIO 41.
+  - Implement serial control interface (over native USB/UART) for frequency tuning (2.4 GHz ISM / 1.84 - 2.79 GHz reach).
+* **Artifacts**:
+  - `esp32/CMakeLists.txt` & `esp32/Makefile`
+  - `esp32/memory.ld`
+  - `esp32/src/main.c`
+  - `esp32/src/radio.c` / `esp32/src/radio.h`
+  - `esp32/src/capture.c` / `esp32/src/capture.h`
+  - `esp32/src/transmit.S`
+  - `esp32/src/clock_out.c`
+* **Verification**:
+  - Firmware compiles cleanly with ESP-IDF / Xtensa toolchain.
+  - Verified 20.000 MHz clock on GPIO 41 and deterministic timing schedule on GPIO pins.
+
+---
+
+### Step 4: FPGA PL Deserializer, Depacker & MMCM Clocking Core
+* **Goal**: Implement the Verilog RTL modules that receive the 16-bit parallel bus, lock to the 20 MHz forwarded clock, frame incoming link units, depack the samples into standard 16-bit I and Q streams, and provide an AXI4-Stream output.
+* **Key Tasks**:
+  - MMCM Clock Generator: Multiply 20 MHz clock up to 240 MHz (bit-sample clock) and 120 MHz (word processing clock).
+  - Bus Deserializer: Sample the 16 GPIO lines at calibrated phase points between pin transitions.
+  - Unit Framer & Depacker: Detect synchronization markers, unpack the 2.5-byte/pair format back into signed 10-bit I and 10-bit Q samples (sign-extended to 16 bits), and calculate link unit CRC.
+  - AXI4-Stream Master: Emit formatted `{Q[15:0], I[15:0]}` sample words on an `m_axis` interface with valid/ready handshake.
+  - Simulation Testbench: Self-checking testbench feeding synthetic packed frames and verifying recovered IQ streams and CRC checks.
+* **Artifacts**:
+  - `fpga/hdl/wifisdr_pll.v` (or Clocking Wizard wrapper)
+  - `fpga/hdl/wifisdr_deserializer.v`
+  - `fpga/hdl/wifisdr_depacker.v`
+  - `fpga/hdl/wifisdr_axis_top.v`
+  - `fpga/tb/tb_wifisdr_pipeline.v`
+* **Verification**:
+  - Vivado XSim simulation runs cleanly; all synthetic IQ test patterns are recovered with 0 byte errors and matching CRCs.
+
+---
+
+### Step 5: Zynq PS-PL System Integration & AXI HP DMA to DRAM
+* **Goal**: Create Vivado TCL scripts to assemble the complete Zynq-7000 system, connecting the AXI-Stream receiver to an AXI DMA engine targeting the Zynq Processing System's high-performance AXI HP0 slave port to stream samples directly into PS DDR3 DRAM.
+* **Key Tasks**:
+  - Scripted Block Design (`fpga/tcl/create_bd.tcl`):
+    - Instantiate Processing System 7 (configured for MicroZed 33.33 MHz PS input clock, DDR3 configuration, Gigabit Ethernet, UART).
+    - Instantiate AXI Direct Memory Access (AXI DMA) configured for High-Speed Scatter-Gather or Direct Register Cyclic mode.
+    - Connect `m_axis` from WiFiSDR pipeline to `s_axis_s2mm` of AXI DMA.
+    - Connect AXI DMA M_AXI_S2MM master to PS S_AXI_HP0 (64-bit data width, enabling >600 MB/s DRAM throughput).
+  - Synthesis & Implementation TCL script (`fpga/tcl/build_bitstream.tcl`):
+    - Run synthesis, opt_design, place_design, phys_opt_design, route_design, and write_bitstream in batch mode.
+    - Export hardware handoff (`.xsa` / `.hwdef`).
+* **Artifacts**:
+  - `fpga/tcl/create_bd.tcl`
+  - `fpga/tcl/build_bitstream.tcl`
+  - `fpga/tcl/settings.tcl`
+* **Verification**:
+  - Vivado completes synthesis, place, and route with positive timing slack (WNS > 0, WHS > 0) at 120 MHz / 240 MHz.
+  - Generates `.bit` and `.xsa` successfully without manual GUI intervention.
+
+---
+
+### Step 6: Lightweight Linux OS & Kernel/UIO Ring Buffer Driver
+* **Goal**: Provide the Linux operating system image for the MicroZed PS (Cortex-A9) with support for Gigabit Ethernet, memory-mapped AXI DMA registers, and reserved contiguous DRAM for circular ring buffering.
+* **Key Tasks**:
+  - Configure device tree (`system-user.dtsi`):
+    - Define reserved memory block (e.g., 256 MiB CMA block or high-memory carveout).
+    - Configure UIO (`generic-uio`) or custom kernel module for DMA interrupts and control registers.
+  - Build minimal Linux kernel + rootfs (via Buildroot or PetaLinux script).
+  - Write user-space ring buffer manager library (`host/libwifisdr_dma`):
+    - Manages cyclic DMA descriptors.
+    - Detects buffer wrap-around, overflows, and sample dropped gaps.
+* **Artifacts**:
+  - `os/devicetree/system-user.dtsi`
+  - `os/scripts/build_os.sh`
+  - `host/lib/dma_ring.c` / `host/lib/dma_ring.h`
+* **Verification**:
+  - Target boots into Linux, recognizes Gigabit Ethernet interface, and maps DMA ring buffers via `/dev/uio*` or `/dev/dma-buf`.
+
+---
+
+### Step 7: High-Throughput `rtl_tcp` Server Daemon for Host SDRs
+* **Goal**: Implement a high-performance C/C++ network streaming daemon running on the Zynq Linux host that exposes the IQ stream to remote SDR clients (such as SDR++, GQRX, and GNU Radio) using the standard `rtl_tcp` protocol.
+* **Key Tasks**:
+  - Implement `rtl_tcp` protocol parser (handling commands: set frequency, set sample rate, set gain).
+  - Interface network daemon with the DRAM ring buffer reader.
+  - Translate frequency commands from `rtl_tcp` client over UART/SPI to the ESP32-S3 radio controller.
+  - Optimize TCP socket options (`TCP_NODELAY`, large socket send buffers `SO_SNDBUF`, zero-copy `sendfile` or direct DMA socket transfer).
+  - Provide fallback conversion (int8 format for RTL-SDR client compatibility or full 16-bit complex format).
+* **Artifacts**:
+  - `host/src/rtl_tcp_server.c`
+  - `host/src/esp32_control.c`
+  - `host/Makefile`
+* **Verification**:
+  - Connect SDR++ on a remote PC to `tcp://<microzed-ip>:1234`.
+  - Frequency tune commands received by daemon are acknowledged and forwarded to ESP32-S3.
+
+---
+
+### Step 8: End-to-End System Validation, CRC Checks & Tuning
+* **Goal**: Validate continuous streaming integrity, benchmark sustained data rate across the full chain (ESP32-S3 -> PL -> DRAM -> PS -> Ethernet), and calibrate RF performance.
+* **Key Tasks**:
+  - End-to-end CRC check: verify that link units match CRC between ESP32 transmitter, FPGA depacker, and host software.
+  - Measure packet loss and DRAM buffer headroom under sustained 80 MSPS / decimation workloads.
+  - Tune RF across 2.4 GHz Wi-Fi channels and verify live waterfall display in SDR++.
+  - Document benchmark results and create system startup automation scripts.
+* **Artifacts**:
+  - `scripts/benchmark_stream.py`
+  - `docs/BENCHMARK_RESULTS.md`
+  - `scripts/deploy_target.sh`
+* **Verification**:
+  - Sustained continuous capture with 0 corrupted frames over prolonged reception.
+  - Visible RF spectrum with expected Wi-Fi beacon packets or test carriers around 2.4 GHz.
+
+---
+
+### Step 9 (Stretch Goal): PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
+* **Goal**: Implement digital down-conversion and decimation filters directly in the Zynq PL to downsample the 80 MSPS wideband stream into narrowband channels (e.g. 10 MSPS, 5 MSPS, 2.5 MSPS, 1 MSPS, 250 ksps) with high SNR and reduced network throughput.
+* **Key Tasks**:
+  - Programmable NCO (Direct Digital Synthesizer) & complex multiplier in PL for fine frequency shifting within the 80 MHz capture window.
+  - Cascaded Integrator-Comb (CIC) decimation filter core.
+  - FIR compensation and channel shaping filter for sharp cutoff and flat passband.
+  - Dynamic decimation bypass/select multiplexer controlled via AXI-Lite register bank.
+* **Artifacts**:
+  - `fpga/hdl/ddc/nco_mixer.v`
+  - `fpga/hdl/ddc/cic_decimator.v`
+  - `fpga/hdl/ddc/fir_halfband.v`
+  - `fpga/hdl/ddc/ddc_top.v`
+  - `fpga/tb/tb_ddc.v`
+* **Verification**:
+  - Simulation confirms stopband attenuation > 60 dB and accurate decimation.
+  - SDR++ selects lower sample rates (e.g. 2.5 MSPS) with reduced network bandwidth and pristine narrowband reception.
+
+---
+
+## Risk & Mitigation Matrix
+
+| Risk / Challenge | Impact | Mitigation Strategy |
+|---|---|---|
+| **ESP32-S3 Internal SRAM Contention** | Jitter & corrupted samples | Strict linker script memory banking (`memory.ld`); Core 0 and Core 1 operate in independent L1 SRAM banks during the timed transmit kernel. |
+| **I/O Voltage Mismatch (3.3V vs 1.8V)** | Hardware damage or non-functional I/O | MBCC-BK0 VCCO jumper explicitly verified and set to 3.3V (`LVCMOS33`) before connecting ESP32. |
+| **High-Speed Clock Skew on GPIO** | Sampling errors / bit corruption | Forward continuous 20 MHz I2S clock from ESP GPIO 41 to an FPGA **MRCC** pin; derive 240 MHz sampling clock in PL MMCM; calibrate phase alignment. |
+| **Gigabit Ethernet Bandwidth Ceiling** | Cannot stream raw 80 MSPS (160-200 MB/s) continuously over 1 GbE | 80 MSPS is stored in 256–512 MiB DRAM buffer for snapshot bursts; PL DDC decimation (Step 9) enables continuous real-time streaming at <= 20 MSPS. |
+| **Vivado Reproducibility** | GUI-dependent state loss | All block designs, IP configurations, and builds are 100% defined in version-controlled TCL scripts (`fpga/tcl/`). |
