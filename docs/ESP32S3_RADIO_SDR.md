@@ -98,3 +98,44 @@ To produce a continuous, zero-jitter 20 MHz reference without CPU overhead:
 * Divider: `TX_CLKM_DIV_NUM = 12` ($240\text{ MHz} / 12 = 20.000\text{ MHz}$)
 * Output Routing: Connect `I2S0_MCLK_OUT_IDX` via GPIO matrix to **GPIO 41**, enabled in `GPIO_ENABLE1_W1TS_REG` (bit 9).
 
+---
+
+## 8. Runtime Frequency Tuning & UART Control Protocol
+
+When an SDR application (e.g., SDR++, GQRX, GNU Radio) tunes the frequency via `rtl_tcp`, the tuning parameter is propagated to the ESP32-S3 over a dedicated UART link:
+
+```
+  +──────────────────+   TCP Port 1234   +──────────────────────+
+  | Client SDR App   | ────────────────► | rtl_tcp_server (PS)  |
+  | (GQRX / SDR++)   |  cmd 0x01: Freq   +──────────┬───────────+
+  +──────────────────+                              │ UART (/dev/ttyPS1)
+                                                    ▼ "FREQ 2412000000\n"
+                                         +──────────────────────+
+                                         | ESP32-S3 Core 0      |
+                                         | - poll_uart_commands |
+                                         | - radio_set_frequency|
+                                         +──────────────────────+
+```
+
+### 1. Serial Command Format
+* **Baud Rate**: 115,200 baud (8N1) on ESP32-S3 UART0 (or auxiliary serial link).
+* **Command Strings**:
+  * `FREQ <hz>\n`: Tunes RF center frequency (e.g., `FREQ 2412000000` for Wi-Fi Channel 1).
+  * `GAIN <0..31>\n`: Sets RF low-noise amplifier (LNA) and baseband programmable gain amplifier (PGA).
+
+### 2. Frequency Synthesizer Algorithm (`radio_set_frequency`)
+* **Frequency Range**: 2400.000 MHz to 2484.000 MHz.
+* **LO Conversion Mode**:
+  * **Normal Mode** ($\ge 2440\text{ MHz}$, Channels 7–14):
+    $$f_{\text{target}} = f_{\text{RF}}$$
+  * **5/6 LO Mode** ($< 2440\text{ MHz}$, Channels 1–6):
+    The internal mixer uses a 5/6 prescaler to avoid spurious harmonics near baseband, requiring the RF PLL to run at:
+    $$f_{\text{target}} = \frac{6}{5} \times f_{\text{RF}}$$
+* **Fractional-N Sigma-Delta Modulator (SDM)**:
+  From the 40 MHz reference crystal:
+  $$\text{sdm\_val} = \left\lfloor\frac{f_{\text{target}} \times 2^{18}}{40\times 10^6}\right\rfloor$$
+* **Capacitor Trim Calibration**:
+  The on-chip LC VCO contains a 9-bit binary-weighted capacitor trim bank (codes $0 \dots 511$).
+  Upon tuning, the firmware sweeps the capacitor codes to determine the upper and lower boundaries of the PLL lock window, and sets the operating code to the exact midpoint for maximum thermal stability.
+
+

@@ -1,5 +1,7 @@
 #include "capture.h"
+#include "radio.h"
 #include <string.h>
+#include <stdlib.h>
 
 #include "soc/system_reg.h"
 #include "soc/syscon_reg.h"
@@ -8,6 +10,39 @@
 #define REG_READ(addr)        (*(volatile uint32_t *)(addr))
 #define REG_SET_BIT(addr, bit) (*(volatile uint32_t *)(addr) |= (uint32_t)(bit))
 #define REG_CLR_BIT(addr, bit) (*(volatile uint32_t *)(addr) &= ~(uint32_t)(bit))
+
+/* ESP32-S3 UART0 Registers for runtime command polling */
+#define UART0_FIFO_REG       0x60000000U
+#define UART0_STATUS_REG     0x6000001CU
+#define UART_RXFIFO_CNT_MASK 0x000000FFU
+
+static void poll_uart_commands(void)
+{
+    static char cmd_buf[32];
+    static size_t cmd_idx = 0;
+
+    uint32_t status = REG_READ(UART0_STATUS_REG);
+    uint32_t rx_cnt = status & UART_RXFIFO_CNT_MASK;
+
+    while (rx_cnt-- > 0) {
+        char ch = (char)(REG_READ(UART0_FIFO_REG) & 0xFF);
+        if (ch == '\n' || ch == '\r') {
+            if (cmd_idx > 0) {
+                cmd_buf[cmd_idx] = '\0';
+                if (strncmp(cmd_buf, "FREQ ", 5) == 0) {
+                    uint32_t freq = (uint32_t)strtoul(cmd_buf + 5, NULL, 10);
+                    radio_set_frequency(freq);
+                } else if (strncmp(cmd_buf, "GAIN ", 5) == 0) {
+                    uint8_t gain = (uint8_t)strtoul(cmd_buf + 5, NULL, 10);
+                    radio_set_gain(gain);
+                }
+                cmd_idx = 0;
+            }
+        } else if (cmd_idx < sizeof(cmd_buf) - 1) {
+            cmd_buf[cmd_idx++] = ch;
+        }
+    }
+}
 
 /* External assembly kernels defined in transmit.S */
 extern void transmit_lane0(const tx_descriptor_t *desc);
@@ -55,6 +90,9 @@ void capture_core0_run(void)
     tx_descriptor_t desc;
 
     while (s_streaming_active) {
+        /* Check for inbound tuning/gain commands from MicroZed host */
+        poll_uart_commands();
+
         /* Core 0 services Bank 0 */
         desc.bank_addr = s_bank_addrs[0];
         desc.sequence_id = __atomic_fetch_add(&s_global_seq, 1, __ATOMIC_SEQ_CST);
