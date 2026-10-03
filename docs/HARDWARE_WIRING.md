@@ -41,6 +41,8 @@ Header **`J5`** on the MBCC-BK0 carries signals from **Bank 34** (mezzanine conn
 | **LANE1[5]** | GPIO 12 | **Y14** | IO_L8N_T1_34 | J5 | Core 1 Data Bit 5 |
 | **LANE1[6]** | GPIO 13 | **V15** | IO_L10P_T1_34 | J5 | Core 1 Data Bit 6 |
 | **LANE1[7]** | GPIO 14 | **W15** | IO_L10N_T1_34 | J5 | Core 1 Data Bit 7 |
+| **UART_TX**  | GPIO 44 (RX) | **U14** | IO_L11P_T1_34 | J5 | Control Serial Out (MicroZed -> ESP32) |
+| **UART_RX**  | GPIO 43 (TX) | **U15** | IO_L11N_T1_SRCC_34 | J5 | Control Serial In (ESP32 -> MicroZed) |
 | **GND** | GND (Thermal / Pins) | GND | Ground Return | J5 Ground Pins | Ground Return (x4 wires) |
 | **3V3 / 5V** | 3V3 / 5V In | 3V3 / 5V Rail | Power Supply | Carrier Power | Clean decoupled rail |
 

@@ -111,7 +111,11 @@ static void poll_uart_commands(void)
         if (ch == '\n' || ch == '\r') {
             if (cmd_idx > 0) {
                 cmd_buf[cmd_idx] = '\0';
-                if (strncmp(cmd_buf, "FREQ ", 5) == 0) {
+                if (strcmp(cmd_buf, "START") == 0) {
+                    s_streaming_active = true;
+                } else if (strcmp(cmd_buf, "STOP") == 0) {
+                    s_streaming_active = false;
+                } else if (strncmp(cmd_buf, "FREQ ", 5) == 0) {
                     s_pending_freq_hz = (uint32_t)strtoul(cmd_buf + 5, NULL, 10);
                     s_retune_pending = true;
                 } else if (strncmp(cmd_buf, "GAIN ", 5) == 0) {
@@ -131,7 +135,7 @@ void capture_init(void)
     for (int b = 0; b < 4; ++b) {
         memset((void *)s_bank_addrs[b], 0, 1024);
     }
-    s_streaming_active = false;
+    s_streaming_active = false; /* Boot up in STANDBY (off) state */
     s_global_seq = 0;
     s_barrier_core0 = 0;
     s_barrier_core1 = 0;
@@ -159,7 +163,12 @@ void capture_core0_run(void)
     tx_descriptor_t desc;
     uint32_t frame_idx = 1;
 
-    while (s_streaming_active) {
+    while (1) {
+        /* In standby, poll UART and wait for START command from MicroZed host */
+        while (!s_streaming_active) {
+            poll_uart_commands();
+        }
+
         /* 1. Poll UART for inbound commands from host */
         poll_uart_commands();
 
@@ -173,6 +182,8 @@ void capture_core0_run(void)
             s_gain_pending = false;
         }
 
+        if (!s_streaming_active) continue;
+
         /* 3. Prepare Descriptor */
         desc.bank_addr = s_bank_addrs[0];
         desc.sequence_id = s_global_seq;
@@ -181,7 +192,7 @@ void capture_core0_run(void)
 
         /* 4. Rendezvous with Core 1 and release on exact same clock cycle */
         sync_launch_core0(frame_idx);
-        if (!s_streaming_active) break;
+        if (!s_streaming_active) continue;
 
         /* 5. Transmit Lane 0 (240 MHz cycle-accurate assembly loop) */
         transmit_lane0(&desc);
@@ -201,11 +212,18 @@ void capture_core1_run(void)
     tx_descriptor_t desc;
     uint32_t frame_idx = 1;
 
-    while (s_streaming_active) {
+    while (1) {
+        /* Wait while streaming is paused / in standby */
+        while (!s_streaming_active) {
+            // spin wait in low-power idle
+        }
+
         /* Wait if Core 0 is servicing a retune event */
         while (s_retune_pending && s_streaming_active) {
             // spin until Core 0 finishes retuning radio PLL
         }
+
+        if (!s_streaming_active) continue;
 
         /* Prepare Descriptor */
         desc.bank_addr = s_bank_addrs[1];
@@ -215,7 +233,7 @@ void capture_core1_run(void)
 
         /* Rendezvous with Core 0 and release on exact same clock cycle */
         sync_launch_core1(frame_idx);
-        if (!s_streaming_active) break;
+        if (!s_streaming_active) continue;
 
         /* Transmit Lane 1 (240 MHz cycle-accurate assembly loop) */
         transmit_lane1(&desc);

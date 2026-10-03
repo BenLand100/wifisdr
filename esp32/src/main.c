@@ -85,12 +85,9 @@ void __attribute__((section(".core0_start"))) core0_start(void)
     /* 3. Initialize Wi-Fi baseband radio & PLL */
     radio_init();
 
-    /* 4. Initialize capture buffers */
+    /* 4. Initialize capture buffers (enters STANDBY / OFF state) */
     capture_init();
 
-    /* 5. Start streaming capture */
-    capture_start();
-
-    /* 6. Run Core 0 streaming loop */
+    /* 5. Run Core 0 streaming loop (listens on UART for START command) */
     capture_core0_run();
 }

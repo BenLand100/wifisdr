@@ -138,6 +138,10 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
     - 4 bytes: `"RTL0"` magic identifier.
     - 4 bytes: Tuner Type (`RTLSDR_TUNER_R820T = 5`).
     - 4 bytes: Supported gain step count (`29`).
+* **Serial Control Bus & Standby Lifecycle**:
+  - The ESP32-S3 powers up in a quiet **STANDBY** (off) state with RF front-end unpowered to save power and prevent bus contention during FPGA boot.
+  - Upon SDR client connection, `rtl_tcp_server` sends `START\n` over UART (`/dev/ttyPS1` or USB serial), commanding the ESP32 to power on the 2.4 GHz radio, turn on the 20 MHz clock on GPIO 41, and start streaming.
+  - Upon client disconnect or daemon termination, `rtl_tcp_server` sends `STOP\n`, safely returning the ESP32 to low-power standby.
 * **Command Translation**:
   - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller.
   - `0x02` (Set Sample Rate): Adjusts PL rate divider and decimation settings.

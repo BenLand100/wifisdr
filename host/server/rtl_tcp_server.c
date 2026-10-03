@@ -138,6 +138,7 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     uint8_t *u8_buf = (uint8_t *)malloc(max_samples);
 
     printf("[rtl_tcp] Streaming IQ samples to client...\n");
+    send_esp32_cmd(ctx, "START");
 
     while (g_running) {
         const uint8_t *buf = NULL;
@@ -182,6 +183,7 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     pthread_join(cmd_th, NULL);
     close(client_fd);
     printf("[rtl_tcp] Client disconnected.\n");
+    send_esp32_cmd(ctx, "STOP");
 }
 
 static void print_usage(const char *prog) {
