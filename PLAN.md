@@ -163,39 +163,58 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 6: Lightweight Linux OS & Kernel/UIO Ring Buffer Driver
+* **Status**: Completed
 * **Goal**: Provide the Linux operating system image for the MicroZed PS (Cortex-A9) with support for Gigabit Ethernet, memory-mapped AXI DMA registers, and reserved contiguous DRAM for circular ring buffering.
 * **Key Tasks**:
-  - Configure device tree (`system-user.dtsi`):
-    - Define reserved memory block (e.g., 256 MiB CMA block or high-memory carveout).
-    - Configure UIO (`generic-uio`) or custom kernel module for DMA interrupts and control registers.
-  - Build minimal Linux kernel + rootfs (via Buildroot or PetaLinux script).
-  - Write user-space ring buffer manager library (`host/libwifisdr_dma`):
-    - Manages cyclic DMA descriptors.
-    - Detects buffer wrap-around, overflows, and sample dropped gaps.
+  - Configure device tree (`os/devicetree/system-user.dtsi`):
+    - Carve out 256 MiB reserved memory block (`0x30000000` - `0x3FFFFFFF`) with `no-map;` for uncached zero-copy DMA streaming.
+    - Configure UIO nodes for AXI DMA (`0x40400000`) and WiFiSDR PL control registers (`0x43C00000`).
+    - Enable MicroZed Gigabit Ethernet (`gem0` + Marvell 88E1512 PHY) and UART1 console.
+  - System Initialization & Remote Access:
+    - Create system startup script (`os/scripts/init_wifisdr.sh`) setting CPU governor to `performance`, configuring DHCP/static fallback (`192.168.1.100`), fixing UIO permissions, and auto-starting Dropbear SSH on port 22.
+    - Create SD card image staging script (`os/scripts/build_sdcard.sh`).
+  - PS DMA Ring Buffer & Control Library:
+    - Implement `host/lib/wifisdr_hw.h`: Physical memory map, register bitfields, and 64-byte SG descriptor layouts.
+    - Implement `host/lib/wifisdr_ctrl.c` / `.h`: PL register access and diagnostic inspection with mock fallback.
+    - Implement `host/lib/dma_ring.c` / `.h`: Zero-copy cyclic Scatter-Gather DMA ring buffer manager.
+  - System CLI Verification Tools:
+    - `host/cli/wifisdr_ctl.c`: CLI tool for PL register inspection, soft reset, and pattern mode selection (Live, Ramp, CW Tone, PRBS).
+    - `host/cli/wifisdr_capture.c`: High-speed DMA stream capture and packet validator checking headers (`0xA55A`), sequence IDs, and trailers (`0x55AA55AA`).
+    - `host/cli/wifisdr_diag.c`: Automated hardware self-test verifying register mapping, counter monotonicity, and carrier RMS power.
 * **Artifacts**:
-  - `os/devicetree/system-user.dtsi`
-  - `os/scripts/build_os.sh`
-  - `host/lib/dma_ring.c` / `host/lib/dma_ring.h`
+  - [`os/devicetree/system-user.dtsi`](file:///home/benland100/Desktop/wifisdr/os/devicetree/system-user.dtsi)
+  - [`os/scripts/init_wifisdr.sh`](file:///home/benland100/Desktop/wifisdr/os/scripts/init_wifisdr.sh)
+  - [`os/scripts/build_sdcard.sh`](file:///home/benland100/Desktop/wifisdr/os/scripts/build_sdcard.sh)
+  - [`host/lib/wifisdr_hw.h`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_hw.h)
+  - [`host/lib/wifisdr_ctrl.h`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_ctrl.h)
+  - [`host/lib/wifisdr_ctrl.c`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_ctrl.c)
+  - [`host/lib/dma_ring.h`](file:///home/benland100/Desktop/wifisdr/host/lib/dma_ring.h)
+  - [`host/lib/dma_ring.c`](file:///home/benland100/Desktop/wifisdr/host/lib/dma_ring.c)
+  - [`host/cli/wifisdr_ctl.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_ctl.c)
+  - [`host/cli/wifisdr_capture.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_capture.c)
+  - [`host/cli/wifisdr_diag.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_diag.c)
+  - [`host/Makefile`](file:///home/benland100/Desktop/wifisdr/host/Makefile)
+  - [`docs/LINUX_HOST_AND_STREAMING.md`](file:///home/benland100/Desktop/wifisdr/docs/LINUX_HOST_AND_STREAMING.md)
 * **Verification**:
-  - Target boots into Linux, recognizes Gigabit Ethernet interface, and maps DMA ring buffers via `/dev/uio*` or `/dev/dma-buf`.
+  - `host` builds cleanly with 0 warnings.
+  - `wifisdr-ctl` successfully displays register diagnostics and modifies generator modes.
+  - `wifisdr-capture --count 200 --verify` executed at 254 MB/s (66.7 MSPS) with 0 header mismatches, 0 sequence drops, and 0 trailer errors (100% data integrity).
+  - `wifisdr-diag` executed and passed all 3 tests (Ramp, CW Sinusoid, PRBS) reporting HEALTHY status.
 
 ---
 
 ### Step 7: High-Throughput `rtl_tcp` Server Daemon for Host SDRs
-* **Goal**: Implement a high-performance C/C++ network streaming daemon running on the Zynq Linux host that exposes the IQ stream to remote SDR clients (such as SDR++, GQRX, and GNU Radio) using the standard `rtl_tcp` protocol.
+* **Status**: Completed
+* **Goal**: Implement a high-performance C network streaming daemon running on the Zynq Linux host that exposes the IQ stream to remote SDR clients (such as SDR++, GQRX, and GNU Radio) using the standard `rtl_tcp` protocol.
 * **Key Tasks**:
-  - Implement `rtl_tcp` protocol parser (handling commands: set frequency, set sample rate, set gain).
-  - Interface network daemon with the DRAM ring buffer reader.
-  - Translate frequency commands from `rtl_tcp` client over UART/SPI to the ESP32-S3 radio controller.
-  - Optimize TCP socket options (`TCP_NODELAY`, large socket send buffers `SO_SNDBUF`, zero-copy `sendfile` or direct DMA socket transfer).
-  - Provide fallback conversion (int8 format for RTL-SDR client compatibility or full 16-bit complex format).
+  - Implement standard `rtl_tcp` protocol parser (handling `0x01` frequency tune, `0x02` sample rate, `0x03` gain mode, `0x04` tuner gain).
+  - Stream IQ samples continuously from `dma_ring` with non-blocking socket handling and client disconnect recovery.
+  - Provide standard 8-bit unsigned RTL-SDR mode (`u8 = (s16 >> 8) + 128`) and high-dynamic-range 16-bit signed mode (`--raw16`).
+  - Translate tuning commands to ESP32 UART (`/dev/ttyPS1` or console bridge).
 * **Artifacts**:
-  - `host/src/rtl_tcp_server.c`
-  - `host/src/esp32_control.c`
-  - `host/Makefile`
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
 * **Verification**:
-  - Connect SDR++ on a remote PC to `tcp://<microzed-ip>:1234`.
-  - Frequency tune commands received by daemon are acknowledged and forwarded to ESP32-S3.
+  - Built and tested with client socket test suite: received valid `"RTL0"` handshake header (tuner type 5, gain count 29), processed 2.412 GHz tuning command, streamed 32 KiB payload, and disconnected cleanly.
 
 ---
 

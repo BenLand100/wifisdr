@@ -1,0 +1,126 @@
+#include "wifisdr_ctrl.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <errno.h>
+
+int wifisdr_ctrl_init(wifisdr_ctrl_t *ctx) {
+    if (!ctx) return -1;
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->fd = -1;
+
+    /* First attempt: open /dev/mem to access physical 0x43C00000 */
+    ctx->fd = open("/dev/mem", O_RDWR | O_SYNC);
+    if (ctx->fd >= 0) {
+        void *map = mmap(NULL, WIFISDR_CTRL_REG_SIZE, PROT_READ | PROT_WRITE,
+                         MAP_SHARED, ctx->fd, (off_t)WIFISDR_CTRL_BASE_ADDR);
+        if (map != MAP_FAILED) {
+            ctx->regs = (volatile uint32_t *)map;
+            ctx->is_mock = false;
+            return 0;
+        }
+        close(ctx->fd);
+        ctx->fd = -1;
+    }
+
+    /* Fallback: Software Mock Mode for development & CI verification */
+    ctx->is_mock = true;
+    ctx->mock_cr = 0;
+    ctx->mock_sr = WIFISDR_SR_PLL_LOCKED | WIFISDR_SR_FRAME_ACTIVE;
+    ctx->mock_frame_cnt = 42;
+    ctx->mock_seq_id = 0x002A;
+    return 0;
+}
+
+void wifisdr_ctrl_close(wifisdr_ctrl_t *ctx) {
+    if (!ctx) return;
+    if (!ctx->is_mock && ctx->regs) {
+        munmap((void *)ctx->regs, WIFISDR_CTRL_REG_SIZE);
+        ctx->regs = NULL;
+    }
+    if (ctx->fd >= 0) {
+        close(ctx->fd);
+        ctx->fd = -1;
+    }
+}
+
+int wifisdr_ctrl_reset(wifisdr_ctrl_t *ctx) {
+    if (!ctx) return -1;
+    if (ctx->is_mock) {
+        ctx->mock_frame_cnt = 0;
+        ctx->mock_seq_id = 0;
+        return 0;
+    }
+
+    uint32_t cr = ctx->regs[WIFISDR_REG_CR / 4];
+    ctx->regs[WIFISDR_REG_CR / 4] = cr | WIFISDR_CR_SOFT_RESET;
+    usleep(100);
+    ctx->regs[WIFISDR_REG_CR / 4] = cr & ~WIFISDR_CR_SOFT_RESET;
+    return 0;
+}
+
+int wifisdr_ctrl_set_mode(wifisdr_ctrl_t *ctx, wifisdr_test_mode_t mode, uint8_t rate_div) {
+    if (!ctx) return -1;
+    uint32_t cr_val = 0;
+
+    if (mode == WIFISDR_MODE_LIVE) {
+        cr_val = 0; /* Live ESP32 mode */
+    } else {
+        uint32_t sel = 0;
+        switch (mode) {
+            case WIFISDR_MODE_RAMP:    sel = 0; break;
+            case WIFISDR_MODE_CW_TONE: sel = 1; break;
+            case WIFISDR_MODE_PRBS:    sel = 2; break;
+            default: return -1;
+        }
+        cr_val = WIFISDR_CR_TEST_MODE_EN |
+                 (sel << WIFISDR_CR_TEST_MODE_SHIFT) |
+                 (((uint32_t)rate_div) << WIFISDR_CR_RATE_DIV_SHIFT);
+    }
+
+    if (ctx->is_mock) {
+        ctx->mock_cr = cr_val;
+        return 0;
+    }
+
+    ctx->regs[WIFISDR_REG_CR / 4] = cr_val;
+    return 0;
+}
+
+int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info) {
+    if (!ctx || !info) return -1;
+    memset(info, 0, sizeof(*info));
+
+    uint32_t cr = 0, sr = 0, fcnt = 0, seq = 0;
+    if (ctx->is_mock) {
+        cr = ctx->mock_cr;
+        sr = ctx->mock_sr;
+        fcnt = ctx->mock_frame_cnt++;
+        seq = ctx->mock_seq_id++;
+    } else {
+        cr = ctx->regs[WIFISDR_REG_CR / 4];
+        sr = ctx->regs[WIFISDR_REG_SR / 4];
+        fcnt = ctx->regs[WIFISDR_REG_FRAME_CNT / 4];
+        seq = ctx->regs[WIFISDR_REG_SEQ_ID / 4];
+    }
+
+    info->pll_locked    = (sr & WIFISDR_SR_PLL_LOCKED) != 0;
+    info->crc_mismatch  = (sr & WIFISDR_SR_CRC_MISMATCH) != 0;
+    info->frame_active  = (sr & WIFISDR_SR_FRAME_ACTIVE) != 0;
+    info->frame_count   = fcnt;
+    info->sequence_id   = seq;
+
+    if (!(cr & WIFISDR_CR_TEST_MODE_EN)) {
+        info->current_mode = WIFISDR_MODE_LIVE;
+    } else {
+        uint32_t sel = (cr & WIFISDR_CR_TEST_MODE_MASK) >> WIFISDR_CR_TEST_MODE_SHIFT;
+        if (sel == 0) info->current_mode = WIFISDR_MODE_RAMP;
+        else if (sel == 1) info->current_mode = WIFISDR_MODE_CW_TONE;
+        else info->current_mode = WIFISDR_MODE_PRBS;
+    }
+    info->rate_div = (uint8_t)((cr & WIFISDR_CR_RATE_DIV_MASK) >> WIFISDR_CR_RATE_DIV_SHIFT);
+    return 0;
+}

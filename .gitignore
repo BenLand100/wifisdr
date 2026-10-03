@@ -1,6 +1,8 @@
 # Build and temporary files
 build/
 bin/
+host/bin/
+outputs/
 dist/
 *.o
 *.a

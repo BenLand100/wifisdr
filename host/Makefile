@@ -1,0 +1,43 @@
+# ==============================================================================
+# WiFiSDR Host Software & CLI Tools Makefile
+# ==============================================================================
+
+CC ?= gcc
+CFLAGS ?= -O3 -Wall -Wextra -std=gnu11 -Ilib
+LDFLAGS ?= -pthread -lm
+
+BIN_DIR = bin
+LIB_DIR = lib
+CLI_DIR = cli
+SRV_DIR = server
+
+LIB_OBJS = $(LIB_DIR)/wifisdr_ctrl.o $(LIB_DIR)/dma_ring.o
+BINARIES = $(BIN_DIR)/wifisdr-ctl \
+           $(BIN_DIR)/wifisdr-capture \
+           $(BIN_DIR)/wifisdr-diag \
+           $(BIN_DIR)/rtl_tcp_server
+
+.PHONY: all clean dirs
+
+all: dirs $(BINARIES)
+
+dirs:
+	@mkdir -p $(BIN_DIR)
+
+$(LIB_DIR)/%.o: $(LIB_DIR)/%.c $(LIB_DIR)/%.h $(LIB_DIR)/wifisdr_hw.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BIN_DIR)/wifisdr-ctl: $(CLI_DIR)/wifisdr_ctl.c $(LIB_OBJS)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/wifisdr-capture: $(CLI_DIR)/wifisdr_capture.c $(LIB_OBJS)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/wifisdr-diag: $(CLI_DIR)/wifisdr_diag.c $(LIB_OBJS)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/rtl_tcp_server: $(SRV_DIR)/rtl_tcp_server.c $(LIB_OBJS)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) $(LDFLAGS) -o $@
+
+clean:
+	rm -rf $(BIN_DIR) $(LIB_DIR)/*.o

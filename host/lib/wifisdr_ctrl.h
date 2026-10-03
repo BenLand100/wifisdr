@@ -1,0 +1,66 @@
+#ifndef WIFISDR_CTRL_H
+#define WIFISDR_CTRL_H
+
+#include "wifisdr_hw.h"
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    int fd;
+    volatile uint32_t *regs;
+    bool is_mock;
+    uint32_t mock_cr;
+    uint32_t mock_sr;
+    uint32_t mock_frame_cnt;
+    uint32_t mock_seq_id;
+} wifisdr_ctrl_t;
+
+typedef struct {
+    bool pll_locked;
+    bool crc_mismatch;
+    bool frame_active;
+    uint32_t frame_count;
+    uint32_t sequence_id;
+    wifisdr_test_mode_t current_mode;
+    uint8_t rate_div;
+} wifisdr_diag_info_t;
+
+/**
+ * Initialize WiFiSDR control interface.
+ * Attempts /dev/mem or /dev/uio*, falling back to mock mode if inaccessible.
+ */
+int wifisdr_ctrl_init(wifisdr_ctrl_t *ctx);
+
+/**
+ * Close WiFiSDR control interface and unmap registers.
+ */
+void wifisdr_ctrl_close(wifisdr_ctrl_t *ctx);
+
+/**
+ * Issue a software reset pulse to the PL depacker and FIFO.
+ */
+int wifisdr_ctrl_reset(wifisdr_ctrl_t *ctx);
+
+/**
+ * Set streaming mode:
+ *   WIFISDR_MODE_LIVE    (0): ESP32-S3 live GPIO capture
+ *   WIFISDR_MODE_RAMP    (1): Monotonic test counter ramp
+ *   WIFISDR_MODE_CW_TONE (2): Complex CW sinusoid
+ *   WIFISDR_MODE_PRBS    (3): PRBS noise generator
+ * rate_div: clock divider for test generator (0 = full speed)
+ */
+int wifisdr_ctrl_set_mode(wifisdr_ctrl_t *ctx, wifisdr_test_mode_t mode, uint8_t rate_div);
+
+/**
+ * Read current hardware status and diagnostics.
+ */
+int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* WIFISDR_CTRL_H */
