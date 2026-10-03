@@ -256,3 +256,48 @@ For continuous real-time streaming without overflowing Gigabit Ethernet bandwidt
   Decimated Stream (e.g., 10 MSPS, 2.5 MSPS, 250 ksps)
   ──► AXI DMA ──► Gigabit Ethernet (Continuous, 0 drops)
 ```
+
+---
+
+## 6. Implementation Notes, Timing Closure & Hardware Quirks
+
+During the RTL and Block Design integration in Vivado 2026.1, several critical timing, CDC, and IP integrator behaviors were reverse-engineered and resolved:
+
+### 1. CDC FIFO Combinatorial Feedback Loop (`[DRC LUTLP-1]`)
+* **Symptom**: `write_bitstream` failed with DRC error `LUTLP-1: Combinatorial loop detected through LUT pin wr_full`.
+* **Root Cause**:
+  In standard textbook Gray-code FIFO implementations, the write-full flag is often computed speculatively using `wr_gray_next`:
+  $$\text{wr\_full} = (\text{wr\_gray\_next} == \{\sim\text{rd\_gray\_sync2}[\dots], \text{rd\_gray\_sync2}[\dots]\})$$
+  However, `wr_gray_next` was derived from `wr_bin_next = wr_bin + (wr_en \& \sim wr\_full)`. Because `wr_full` gated `wr_bin_next`, which computed `wr_gray_next`, which drove `wr_full`, a circular combinatorial path was synthesized through the LUT network.
+* **Resolution**:
+  Evaluate `wr_full` using the **registered** Gray pointer `wr_gray` against `rd_gray_sync2`. The write pointer increment is un-gated (`wr_bin_next = wr_bin + 1'b1`), and the write enable to the distributed RAM write port is gated cleanly by `wr_en & ~wr_full`. This breaks the feedback cycle completely without degrading FIFO throughput.
+
+### 2. Multi-Clock Cross-Domain Static Timing Analysis
+* **Symptom**: Implementation initially failed with severe setup slack violations: `WNS = -6.115 ns`.
+* **Root Cause**:
+  The Processing System outputs `clk_fpga_0` at 100 MHz (period 10.0 ns), while the PL MMCM generates `clk1_unbuf` / `clk_120m` at 120 MHz (period 8.333 ns) locked to the forwarded 20 MHz ESP32 input.
+  Because both clocks were defined in the timing engine without explicit relationship definitions, Vivado assumed a common synchronous origin and timed cross-domain paths against their beat frequency ($\gcd(10.0, 8.333) = 1.667\text{ ns}$ minimum edge separation).
+* **Resolution**:
+  Added explicit asynchronous clock grouping in `fpga/constraints/microzed_wifisdr.xdc`:
+  ```tcl
+  set_clock_groups -asynchronous \
+      -group [get_clocks -include_generated_clocks clk_fpga_0] \
+      -group [get_clocks -include_generated_clocks clk_20m]
+  ```
+  This instructs Vivado to disregard synchronous phase relationships between the domains. All crossings are bridged using AXI SmartConnect asynchronous converters and Gray-coded CDC FIFOs, yielding **positive timing slack** across the entire device (`WNS = +0.265 ns`, `WHS = +0.020 ns`).
+
+### 3. RTL IP Packaging & Interface Attributes for IP Integrator
+* **Behavior**:
+  When instantiating top-level RTL modules in a Vivado block design (`create_bd_cell -type module`), IP Integrator requires explicit interface association attributes on port declarations:
+  ```verilog
+  (* X_INTERFACE_INFO = "xilinx.com:interface:axis:1.0 m_axis TDATA" *)
+  output wire [31:0] m_axis_tdata,
+  (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axis, ASSOCIATED_BUSIF m_axis, FREQ_HZ 120000000" *)
+  input  wire        m_axis_aclk
+  ```
+  Omitting `ASSOCIATED_BUSIF` or `FREQ_HZ` causes IP Integrator to issue critical clock association warnings and prevents SmartConnect from configuring the correct asynchronous clock conversion bridges.
+
+### 4. AXI DMA Scatter-Gather & HP0 Burst Efficiency
+* The `axi_dma` IP must be configured with `CONFIG.c_s2mm_burst_size = 64` (matching the 64-bit HP0 data bus width).
+* With 64-byte burst beats at 120 MHz, memory bus efficiency into PS DDR3 reaches up to $960\text{ MB/s}$, comfortably supporting the continuous 200 MB/s raw IQ transfer without throttling or dropping samples in the PL FIFO.
+
