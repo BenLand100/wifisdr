@@ -191,8 +191,8 @@ ${SUDO_CMD} mkdir -p "${ROOTFS_MOUNT}/etc/init.d"
 ${SUDO_CMD} cp -v "${ROOT_DIR}/os/scripts/init_wifisdr.sh" "${ROOTFS_MOUNT}/etc/init.d/S90wifisdr"
 ${SUDO_CMD} chmod +x "${ROOTFS_MOUNT}/etc/init.d/S90wifisdr"
 
-# Ensure Dropbear SSH directory exists
-${SUDO_CMD} mkdir -p "${ROOTFS_MOUNT}/etc/dropbear"
+# Ensure Dropbear SSH directory exists if not already present
+[ -e "${ROOTFS_MOUNT}/etc/dropbear" ] || [ -L "${ROOTFS_MOUNT}/etc/dropbear" ] || ${SUDO_CMD} mkdir -p "${ROOTFS_MOUNT}/etc/dropbear"
 
 # 5. Flush and Sync Filesystems
 echo "[4/4] Synchronizing cached disk buffers to MicroSD card..."

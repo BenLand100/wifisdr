@@ -41,7 +41,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   [Step 7] High-Throughput `rtl_tcp` Server Daemon for Host SDRs (Completed)
      │
      ▼
-  [Step 8] MicroZed OS Build & SD Card Population via Buildroot (In Progress)
+  [Step 8] MicroZed OS Build & SD Card Population via Buildroot (Completed)
      │
      ▼
   [Step 9] Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem
@@ -228,7 +228,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 8: MicroZed OS Build & SD Card Population via Buildroot
-* **Status**: In Progress (Scripts & DTS Ready; Compilation & SD Flashing Pending)
+* **Status**: Completed
 * **Goal**: Automate building the MicroZed Linux OS from source using mainline Buildroot, compile device trees and kernel fragments with UIO and CMA support, and provide an automated deployment script to populate `/run/media/$USER/BOOT` and `/run/media/$USER/rootfs` MicroSD card mounts.
 * **Key Tasks**:
   - Mainline Buildroot Setup & Automated Compilation (`os/scripts/build_buildroot.sh`):
@@ -250,8 +250,8 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   - [`os/devicetree/zynq-microzed-wifisdr.dts`](file:///home/benland100/Desktop/wifisdr/os/devicetree/zynq-microzed-wifisdr.dts)
   - [`docs/MICROZED_BOOT_AND_ROOTFS_GUIDE.md`](file:///home/benland100/Desktop/wifisdr/docs/MICROZED_BOOT_AND_ROOTFS_GUIDE.md)
 * **Verification**:
-  - `build_buildroot.sh` validated for config fragment generation, kernel compilation, and cross-compilation pipeline.
-  - `populate_sdcard.sh` tested and validated on simulated dual-partition mounts; permissions, directory hierarchy, and binary installations verified with zero errors.
+  - `build_buildroot.sh` successfully executed from source: kernel `uImage` (4.5 MB), U-Boot `boot.bin` & `u-boot.img`, device tree `devicetree.dtb` (with 256 MiB DMA carveout and GIC phandle), and ARM host binaries built with 0 errors.
+  - `populate_sdcard.sh` successfully executed against physical mounts `/run/media/benland100/BOOT` and `/run/media/benland100/rootfs`, writing boot files, unpacking rootfs, installing host tools and auto-start script `/etc/init.d/S90wifisdr`, and syncing disk buffers.
 
 ---
 
