@@ -96,7 +96,81 @@ We recommend routing all 17 signal lines (16 data + 1 clock) to a **single PL Ba
 * **ESP32-S3 Firmware**:
   - Tool: Espressif ESP-IDF (v5.x) / `xtensa-esp32s3-elf-gcc` bare-metal toolchain with custom linker script (`memory.ld`) to prevent SRAM bank stall contention.
 * **Zynq PS Linux**:
-  - Minimal Linux OS with custom device tree, DMA driver (CMA/UIO), and `rtl_tcp` server daemon.
+  - Minimal Linux OS with custom device tree (`system-user.dtsi`), 256 MiB uncached DMA memory carveout, UIO drivers, Dropbear SSH server, and `rtl_tcp` server daemon.
+
+---
+
+## Technical Documentation (`docs/`)
+
+Comprehensive technical specifications, pin tables, timing closure details, and driver manuals are maintained under [`docs/`](docs/):
+
+* [`docs/README.md`](docs/README.md): Documentation index and architecture summary.
+* [`docs/ESP32S3_RADIO_SDR.md`](docs/ESP32S3_RADIO_SDR.md): Baseband radio registers, 80 MSPS ADC capture, and SIMD packing.
+* [`docs/ESP32S3_FIRMWARE_AND_BUILD.md`](docs/ESP32S3_FIRMWARE_AND_BUILD.md): Bare-metal dual-core firmware, SRAM bank isolation, and assembly kernel.
+* [`docs/HARDWARE_MICROZED_MBCC.md`](docs/HARDWARE_MICROZED_MBCC.md): MicroZed SOM, MBCC-BK0 carrier headers, and 3.3V `VCCO` jumper setup.
+* [`docs/HARDWARE_WIRING.md`](docs/HARDWARE_WIRING.md): Master pinout, MRCC dedicated clock routing, and grounding guidance.
+* [`docs/FPGA_AND_STREAMING_ARCHITECTURE.md`](docs/FPGA_AND_STREAMING_ARCHITECTURE.md): Gateware block design, CDC Gray FIFO, AXI DMA HP0, timing closure (+0.265 ns WNS), and build quirks.
+* [`docs/LINUX_HOST_AND_STREAMING.md`](docs/LINUX_HOST_AND_STREAMING.md): Linux device tree, 256 MiB DMA ring buffer driver, CLI tools, and `rtl_tcp` network streaming protocol.
+
+---
+
+## Host Software & CLI Verification Suite
+
+The host software is located in [`host/`](host/) and compiles with `make -C host`:
+
+### 1. `wifisdr-ctl` (PL Register Control)
+```bash
+# Display hardware diagnostics (MMCM lock, CRC errors, frame counter, active mode)
+wifisdr-ctl --status
+
+# Select synthetic test patterns
+wifisdr-ctl --ramp --div 2     # Monotonic counter ramp
+wifisdr-ctl --tone             # Complex CW sinusoid
+wifisdr-ctl --prbs             # PRBS noise generator
+
+# Switch to live ESP32-S3 radio reception
+wifisdr-ctl --live
+
+# Soft reset PL depacker and FIFOs
+wifisdr-ctl --reset
+```
+
+### 2. `wifisdr-capture` (High-Speed DMA Capture & Packet Validator)
+```bash
+# Capture 200 frames and perform deep packet integrity verification
+wifisdr-capture --count 200 --verify
+
+# Stream raw 80 MSPS IQ samples to a file
+wifisdr-capture --count 0 --out /tmp/stream.raw
+
+# Pipe raw samples to stdout for external processing
+wifisdr-capture --count 100 --out - | csdr ...
+```
+
+### 3. `wifisdr-diag` (Hardware Self-Test)
+Automated end-to-end diagnostic verifying register mapping, counter monotonicity, and carrier RMS power:
+```bash
+wifisdr-diag
+```
+
+### 4. `rtl_tcp_server` (Network SDR Server)
+Serves raw IQ samples over TCP port 1234 to remote client software (**SDR++, GQRX, SDR#, WebSDR, GNU Radio**):
+```bash
+# Start server listening on port 1234 (standard 8-bit unsigned RTL-SDR mode)
+rtl_tcp_server --port 1234
+
+# Start server in high-dynamic-range 16-bit signed mode
+rtl_tcp_server --port 1234 --raw16
+```
+
+---
+
+## Remote Access & Networking
+
+The system startup script ([`os/scripts/init_wifisdr.sh`](os/scripts/init_wifisdr.sh)) runs automatically at boot:
+* **Networking**: Requests an IP address via DHCP on `eth0`; automatically falls back to static IP `192.168.1.100` (`255.255.255.0`).
+* **SSH Access**: Dropbear SSH server runs on port 22 with root access enabled.
+* **Performance**: Forces both Cortex-A9 CPU cores into `performance` frequency governor mode to prevent streaming underruns.
 
 ---
 
@@ -107,13 +181,21 @@ wifisdr/
 ├── .gitignore               # Excludes all build outputs and temporary artifacts
 ├── Readme.md                # Project overview, architecture, and hardware guide
 ├── PLAN.md                  # Comprehensive step-by-step master development plan
+├── docs/                    # Technical documentation & hardware specifications
 ├── esp32/                   # ESP32-S3 bare-metal / ESP-IDF firmware source
 ├── fpga/                    # Vivado gateware project, RTL, constraints, and TCL scripts
-│   ├── hdl/                 # Verilog / SystemVerilog RTL modules
-│   ├── constraints/         # Xilinx Design Constraints (.xdc)
-│   └── tcl/                 # Non-project / batch automation scripts
-├── host/                    # Host software: rtl_tcp server daemon & tools
-└── scripts/                 # Utility and build automation scripts
+│   ├── hdl/                 # Verilog RTL modules (MMCM, depacker, CDC FIFO, AXI-Lite)
+│   ├── constraints/         # Xilinx Design Constraints (microzed_wifisdr.xdc)
+│   ├── tb/                  # Simulation testbenches
+│   └── tcl/                 # Headless batch build and block design scripts
+├── host/                    # Host software: drivers, CLI tools & rtl_tcp daemon
+│   ├── lib/                 # Hardware memory map, UIO, and DMA ring buffer libraries
+│   ├── cli/                 # wifisdr-ctl, wifisdr-capture, wifisdr-diag
+│   └── server/              # rtl_tcp_server daemon
+├── os/                      # Linux OS configuration for MicroZed PS
+│   ├── devicetree/          # Device tree overlay reserving 256MB DMA memory
+│   └── scripts/             # Startup scripts (init_wifisdr.sh) and SD staging
+└── scripts/                 # Simulation and verification scripts
 ```
 
 ---
@@ -124,3 +206,4 @@ Following the project governance rules:
 1. Each step in `PLAN.md` is developed independently and committed with a clean git commit.
 2. Only necessary source code, configuration scripts, RTL, and documentation are tracked in git; generated files (bitstreams, logs, object files) are excluded.
 3. Steps proceed nominally one at a time to allow thorough verification before advancing.
+

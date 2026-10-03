@@ -52,7 +52,10 @@ venv/
 # System / Editor
 .DS_Store
 *.swp
+.*.swp
 *.swo
 *~
+*.kate-swp
+.*.kate-swp
 .vscode/
 .idea/
