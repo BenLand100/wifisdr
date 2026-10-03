@@ -1,0 +1,60 @@
+# ==============================================================================
+# WiFiSDR Master Constraints for MicroZed Zynq-7000 (XC7Z010 / XC7Z020)
+# Target Carrier: MBCC-BK0 (AES-MBCC-BRK-G) Breakout Carrier Card
+# PL Bank: Bank 34 (Configured for 3.3V LVCMOS via carrier jumper)
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# Configuration & Voltage Standards
+# ------------------------------------------------------------------------------
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+
+# ------------------------------------------------------------------------------
+# Forwarded Reference Clock Input (20.000 MHz from ESP32-S3 GPIO 41)
+# Pin: U18 (Bank 34, IO_L12P_T1_MRCC_34) - Multi-Region Clock Capable P-side
+# ------------------------------------------------------------------------------
+set_property PACKAGE_PIN U18 [get_ports clk_20m]
+set_property IOSTANDARD LVCMOS33 [get_ports clk_20m]
+
+# Primary clock period: 20 MHz = 50.000 ns period
+create_clock -period 50.000 -name clk_20m [get_ports clk_20m]
+set_input_jitter clk_20m 0.200
+
+# ------------------------------------------------------------------------------
+# Lane 0 Data Bus (8 bits driven by ESP32-S3 Core 0 via `wur.gpio_out`)
+# ESP32 Pins: GPIO 4, 5, 6, 7, 15, 16, 17, 18
+# ------------------------------------------------------------------------------
+set_property PACKAGE_PIN T11 [get_ports {lane0_data[0]}]; # ESP GPIO 4  (IO_L1P_T0_34)
+set_property PACKAGE_PIN T10 [get_ports {lane0_data[1]}]; # ESP GPIO 5  (IO_L1N_T0_34)
+set_property PACKAGE_PIN T12 [get_ports {lane0_data[2]}]; # ESP GPIO 6  (IO_L2P_T0_34)
+set_property PACKAGE_PIN U12 [get_ports {lane0_data[3]}]; # ESP GPIO 7  (IO_L2N_T0_34)
+set_property PACKAGE_PIN V12 [get_ports {lane0_data[4]}]; # ESP GPIO 15 (IO_L4P_T0_34)
+set_property PACKAGE_PIN W13 [get_ports {lane0_data[5]}]; # ESP GPIO 16 (IO_L4N_T0_34)
+set_property PACKAGE_PIN T14 [get_ports {lane0_data[6]}]; # ESP GPIO 17 (IO_L5P_T0_34)
+set_property PACKAGE_PIN T15 [get_ports {lane0_data[7]}]; # ESP GPIO 18 (IO_L5N_T0_34)
+
+set_property IOSTANDARD LVCMOS33 [get_ports {lane0_data[*]}]
+
+# ------------------------------------------------------------------------------
+# Lane 1 Data Bus (8 bits driven by ESP32-S3 Core 1 via `wur.gpio_out`)
+# ESP32 Pins: GPIO 3, 46, 9, 10, 11, 12, 13, 14
+# ------------------------------------------------------------------------------
+set_property PACKAGE_PIN P14 [get_ports {lane1_data[0]}]; # ESP GPIO 3  (IO_L6P_T0_34)
+set_property PACKAGE_PIN R14 [get_ports {lane1_data[1]}]; # ESP GPIO 46 (IO_L6N_T0_VREF_34)
+set_property PACKAGE_PIN Y16 [get_ports {lane1_data[2]}]; # ESP GPIO 9  (IO_L7P_T1_34)
+set_property PACKAGE_PIN Y17 [get_ports {lane1_data[3]}]; # ESP GPIO 10 (IO_L7N_T1_34)
+set_property PACKAGE_PIN W14 [get_ports {lane1_data[4]}]; # ESP GPIO 11 (IO_L8P_T1_34)
+set_property PACKAGE_PIN Y14 [get_ports {lane1_data[5]}]; # ESP GPIO 12 (IO_L8N_T1_34)
+set_property PACKAGE_PIN V15 [get_ports {lane1_data[6]}]; # ESP GPIO 13 (IO_L10P_T1_34)
+set_property PACKAGE_PIN W15 [get_ports {lane1_data[7]}]; # ESP GPIO 14 (IO_L10N_T1_34)
+
+set_property IOSTANDARD LVCMOS33 [get_ports {lane1_data[*]}]
+
+# ------------------------------------------------------------------------------
+# Input Delay Constraints
+# Byte transfer rate is 120 MHz (8.333 ns nominal eye).
+# Setup and hold window relative to 20 MHz forwarded clock:
+# ------------------------------------------------------------------------------
+set_input_delay -clock [get_clocks clk_20m] -max 3.500 [get_ports {lane0_data[*] lane1_data[*]}]
+set_input_delay -clock [get_clocks clk_20m] -min 0.500 [get_ports {lane0_data[*] lane1_data[*]}]

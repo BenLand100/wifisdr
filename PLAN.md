@@ -63,19 +63,22 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 2: Hardware Pinout Specification & Master XDC Constraints
+* **Status**: Completed
 * **Goal**: Finalize exact physical wiring between the ESP32-S3 module and the MBCC-BK0 carrier board headers (Bank 34 or Bank 35), and generate the Vivado Master XDC constraints file.
 * **Key Tasks**:
   - Select target bank (Bank 34 via J5 header recommended).
   - Verify jumper configuration for 3.3V VCCO rail (`LVCMOS33`).
-  - Pinpoint the exact MRCC clock-capable pin pair for ESP32 GPIO 41 (20 MHz clock).
-  - Allocate 16 continuous or grouped PL pins for Lane 0 (GPIO 4, 5, 6, 7, 15, 16, 17, 18) and Lane 1 (GPIO 3, 46, 9, 10, 11, 12, 13, 14).
+  - Pinpoint the exact MRCC clock-capable pin pair for ESP32 GPIO 41 (20 MHz clock -> Pin `U18`).
+  - Allocate 16 continuous or grouped PL pins for Lane 0 (GPIO 4, 5, 6, 7, 15, 16, 17, 18) and Lane 1 (GPIO 3, 46, 9, 10, 11, 12, 13, 14) in Bank 34 byte groups T0/T1.
   - Create `fpga/constraints/microzed_wifisdr.xdc` defining package pins, I/O standards (`IOSTANDARD LVCMOS33`), slew rates, and clock definitions (`create_clock -period 50.000 [get_ports clk_20m]`).
 * **Artifacts**:
-  - `fpga/constraints/microzed_wifisdr.xdc`
-  - `docs/HARDWARE_WIRING.md` (Soldering instructions, pin-by-pin reference table, power & ground diagram)
+  - [`fpga/constraints/microzed_wifisdr.xdc`](file:///home/benland100/Desktop/wifisdr/fpga/constraints/microzed_wifisdr.xdc)
+  - [`fpga/hdl/wifisdr_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_top.v)
+  - [`scripts/verify_xdc.tcl`](file:///home/benland100/Desktop/wifisdr/scripts/verify_xdc.tcl)
+  - [`docs/HARDWARE_WIRING.md`](file:///home/benland100/Desktop/wifisdr/docs/HARDWARE_WIRING.md)
 * **Verification**:
-  - Vivado XDC syntax check passes without warnings or syntax errors.
-  - Pin assignments verify that GPIO 41 maps to a valid `IO_LxxP_T..._MRCC_xx` pin.
+  - Vivado XDC syntax and synthesis validation check passed with 0 errors and 0 critical warnings.
+  - Pin assignments verified: GPIO 41 maps to `U18` (`IO_L12P_T1_MRCC_34`).
 
 ---
 
