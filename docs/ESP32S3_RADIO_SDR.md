@@ -1,0 +1,79 @@
+# ESP32-S3 Radio SDR Architecture & Internals
+
+This document records the technical findings, reverse-engineered behaviors, and timing constraints discovered regarding using the ESP32-S3 as an 80 MSPS Software-Defined Radio (SDR) front-end.
+
+---
+
+## 1. Undocumented Baseband I/Q Dump Engine
+
+The ESP32-S3 contains an undocumented hardware diagnostic/debug engine in its Wi-Fi/Bluetooth modem that can bypass standard MAC and baseband processing to dump raw ADC samples directly into internal SRAM.
+
+* **Sample Format**: Signed 10-bit In-phase (I) and 10-bit Quadrature (Q) pairs.
+* **Sample Rates**:
+  * **80 MSPS**: Full baseband sampling rate (80 million complex IQ pairs/sec), providing ~80 MHz of instantaneous RF span.
+  * **16 MSPS**: Decimated mode (16 million complex IQ pairs/sec).
+* **Native Word Layout**:
+  The dump engine writes each sample pair as a 32-bit word into SRAM:
+  * Bits `[9:0]`: 10-bit signed I (two's complement)
+  * Bits `[19:10]`: 10-bit signed Q (two's complement)
+  * Bits `[31:20]`: Unused (padding)
+* **Raw Inflow Throughput**:
+  At 80 MSPS with 4 bytes per pair, raw data pours into SRAM at **320 MB/s**.
+
+---
+
+## 2. RF Front-End & Frequency Tuning
+
+* **Frequency Band**: Native 2.4 GHz ISM band (channels 1–14).
+* **Extended Tuning Range (1.84 GHz – 2.79 GHz)**:
+  * The RF PLL uses an LC VCO with a 512-step switched capacitor bank.
+  * Tuning involves writing the frequency divisor word, sweeping the 512 capacitor codes, and centering on the longest range where the PLL lock detector stays asserted.
+  * By enabling an undocumented **5/6 LO conversion mode**, the lower frequency reach extends down to ~1.84 GHz (covering 13 cm amateur radio, DECT, and PCS bands).
+* **Center Frequency**: Nominal LO at 2440 MHz gives an instantaneous RF span from 2400 MHz to 2480 MHz.
+* **RF Sign Convention**: Raw ESP downconversion convention is `LO - RF` for `I + jQ`.
+
+---
+
+## 3. Four-Bank Rotating SRAM Buffer
+
+At 320 MB/s inflow, CPU cores cannot process samples in-place without collision. The acquisition architecture uses **four rotating 64 KiB SRAM buffers** (16,384 sample pairs per bank):
+
+* **Bank 0 & Bank 2**: Serviced by **Core 0**
+* **Bank 1 & Bank 3**: Serviced by **Core 1**
+* **Handshake**: The CPU cores switch the dump engine target pointer to the next bank before the current bank overflows, calculate exact sample boundaries, pack the data, and transmit the packet while the hardware engine writes to another bank.
+
+---
+
+## 4. Bare-Metal Transmit Kernel & `wur.gpio_out`
+
+Standard memory-mapped GPIO access (`GPIO.out_w1ts`, `GPIO.out_w1tc`) takes multiple APB cycles and suffers bus arbitration jitter. To achieve the required output rate, the firmware runs bare-metal assembly loops on both Xtensa LX7 cores at 240 MHz:
+
+* **Dedicated GPIO Instructions**:
+  The Xtensa instruction `wur.gpio_out` (Write User Register: GPIO_OUT) writes a register directly to the CPU's dedicated GPIO output lines in a single processor cycle.
+* **16-bit Parallel Bus**:
+  * **Core 0** drives 8 pins (Lane 0): GPIO `4, 5, 6, 7, 15, 16, 17, 18`
+  * **Core 1** drives 8 pins (Lane 1): GPIO `3, 46, 9, 10, 11, 12, 13, 14`
+* **SIMD Bit Packing (16 Pairs into 40 Bytes)**:
+  * 320 MB/s unpacked data exceeds the 240 MB/s maximum capacity of the two 8-bit GPIO lanes running at 1 byte / 2 cycles.
+  * An optimized assembly routine uses Xtensa 128-bit SIMD instructions to pack 16 IQ pairs (16 × 20 bits = 320 bits = 40 bytes) into 40 bytes, dropping the required payload bandwidth to **200 MB/s**.
+  * Structure: 32 bytes contain the lower 16 bits of each pair; 8 bytes contain the packed upper 4 bits.
+
+---
+
+## 5. Forwarded Hardware Clock (GPIO 41)
+
+Because the ESP32 CPU is 100% busy in the transmit loop and bit-banging an additional clock pin would consume CPU cycles and induce jitter:
+* The ESP32-S3's **I2S peripheral** is configured in master clock output mode to generate a continuous **20.000 MHz clock on GPIO 41**.
+* This clock is locked to the ESP's main crystal oscillator.
+* The receiving FPGA multiplies this 20 MHz reference clock via an internal MMCM/PLL to synchronize its 240 MHz sampler directly with the ESP's instruction execution timing.
+
+---
+
+## 6. SRAM Bank Contention & Memory Placement
+
+During testing of this technique, random instruction/data stalls occurred when both cores accessed the same internal SRAM memory bank simultaneously. A single stall derails the cycle-accurate output loop and breaks FPGA link synchronization.
+
+* **Mitigation**: A dedicated linker script (`memory.ld`) strictly maps:
+  * Core 0 code and local stack into SRAM Bank 0 / 1
+  * Core 1 code and local stack into SRAM Bank 2 / 3
+  * Hardware sample dump buffers into dedicated, non-overlapping SRAM regions
