@@ -28,7 +28,7 @@ int wifisdr_ctrl_init(wifisdr_ctrl_t *ctx) {
 
     /* Fallback: Software Mock Mode for development & CI verification */
     ctx->is_mock = true;
-    ctx->mock_cr = 0;
+    ctx->mock_cr = WIFISDR_CR_ESP_RST_N;
     ctx->mock_sr = WIFISDR_SR_PLL_LOCKED | WIFISDR_SR_FRAME_ACTIVE;
     ctx->mock_frame_cnt = 42;
     ctx->mock_seq_id = 0x002A;
@@ -82,11 +82,12 @@ int wifisdr_ctrl_set_mode(wifisdr_ctrl_t *ctx, wifisdr_test_mode_t mode, uint8_t
     }
 
     if (ctx->is_mock) {
-        ctx->mock_cr = cr_val;
+        ctx->mock_cr = (ctx->mock_cr & WIFISDR_CR_ESP_RST_N) | cr_val;
         return 0;
     }
 
-    ctx->regs[WIFISDR_REG_CR / 4] = cr_val;
+    uint32_t cur_cr = ctx->regs[WIFISDR_REG_CR / 4];
+    ctx->regs[WIFISDR_REG_CR / 4] = (cur_cr & WIFISDR_CR_ESP_RST_N) | cr_val;
     return 0;
 }
 
@@ -122,5 +123,41 @@ int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info) {
         else info->current_mode = WIFISDR_MODE_PRBS;
     }
     info->rate_div = (uint8_t)((cr & WIFISDR_CR_RATE_DIV_MASK) >> WIFISDR_CR_RATE_DIV_SHIFT);
+    return 0;
+}
+
+int wifisdr_ctrl_esp_reset(wifisdr_ctrl_t *ctx, bool assert_reset) {
+    if (!ctx) return -1;
+    if (ctx->is_mock) {
+        if (assert_reset) {
+            ctx->mock_cr &= ~WIFISDR_CR_ESP_RST_N;
+        } else {
+            ctx->mock_cr |= WIFISDR_CR_ESP_RST_N;
+        }
+        return 0;
+    }
+
+    uint32_t cr = ctx->regs[WIFISDR_REG_CR / 4];
+    if (assert_reset) {
+        cr &= ~WIFISDR_CR_ESP_RST_N; /* Pull EN low: active reset */
+    } else {
+        cr |= WIFISDR_CR_ESP_RST_N;  /* Drive EN high: running */
+    }
+    ctx->regs[WIFISDR_REG_CR / 4] = cr;
+    return 0;
+}
+
+int wifisdr_ctrl_esp_pulse_reset(wifisdr_ctrl_t *ctx, uint32_t pulse_ms) {
+    if (!ctx) return -1;
+    if (pulse_ms == 0) pulse_ms = 50;
+
+    /* 1. Assert reset (pull EN low) */
+    wifisdr_ctrl_esp_reset(ctx, true);
+
+    /* 2. Wait specified pulse duration */
+    usleep(pulse_ms * 1000);
+
+    /* 3. Release reset (drive EN high) */
+    wifisdr_ctrl_esp_reset(ctx, false);
     return 0;
 }

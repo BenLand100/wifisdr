@@ -15,6 +15,9 @@ static void print_usage(const char *prog) {
     printf("  -p, --prbs          Select synthetic PRBS noise test pattern\n");
     printf("  -d, --div <N>       Set test pattern rate divider (0-255, default 0)\n");
     printf("  -R, --reset         Issue software reset pulse to PL depacker\n");
+    printf("      --esp-reset     Hardware pulse reset to ESP32 (reboots chip)\n");
+    printf("      --esp-hold      Assert hardware reset (holds ESP32 button down)\n");
+    printf("      --esp-release   Release hardware reset (lets ESP32 run)\n");
     printf("  -h, --help          Show this help message\n");
 }
 
@@ -35,17 +38,23 @@ int main(int argc, char *argv[]) {
     int mode_to_set = -1;
     uint8_t rate_div = 0;
     bool do_reset = false;
+    bool esp_pulse = false;
+    bool esp_hold = false;
+    bool esp_release = false;
     bool show_status = false;
 
     static struct option long_opts[] = {
-        {"status", no_argument,       0, 's'},
-        {"live",   no_argument,       0, 'l'},
-        {"ramp",   no_argument,       0, 'r'},
-        {"tone",   no_argument,       0, 't'},
-        {"prbs",   no_argument,       0, 'p'},
-        {"div",    required_argument, 0, 'd'},
-        {"reset",  no_argument,       0, 'R'},
-        {"help",   no_argument,       0, 'h'},
+        {"status",      no_argument,       0, 's'},
+        {"live",        no_argument,       0, 'l'},
+        {"ramp",        no_argument,       0, 'r'},
+        {"tone",        no_argument,       0, 't'},
+        {"prbs",        no_argument,       0, 'p'},
+        {"div",         required_argument, 0, 'd'},
+        {"reset",       no_argument,       0, 'R'},
+        {"esp-reset",   no_argument,       0, 1001},
+        {"esp-hold",    no_argument,       0, 1002},
+        {"esp-release", no_argument,       0, 1003},
+        {"help",        no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
 
@@ -58,6 +67,9 @@ int main(int argc, char *argv[]) {
             case 'p': mode_to_set = WIFISDR_MODE_PRBS; break;
             case 'd': rate_div = (uint8_t)atoi(optarg); break;
             case 'R': do_reset = true; break;
+            case 1001: esp_pulse = true; break;
+            case 1002: esp_hold = true; break;
+            case 1003: esp_release = true; break;
             case 'h':
             default:
                 print_usage(argv[0]);
@@ -69,6 +81,21 @@ int main(int argc, char *argv[]) {
     if (do_reset) {
         printf("[WiFiSDR] Resetting PL depacker and FIFOs...\n");
         wifisdr_ctrl_reset(&ctrl);
+    }
+
+    if (esp_pulse) {
+        printf("[WiFiSDR] Hardware pulse reset on ESP32 EN pin (50 ms)... rebooting chip!\n");
+        wifisdr_ctrl_esp_pulse_reset(&ctrl, 50);
+    }
+
+    if (esp_hold) {
+        printf("[WiFiSDR] Asserting ESP32 hardware reset (holding EN pin LOW)...\n");
+        wifisdr_ctrl_esp_reset(&ctrl, true);
+    }
+
+    if (esp_release) {
+        printf("[WiFiSDR] Releasing ESP32 hardware reset (driving EN pin HIGH)...\n");
+        wifisdr_ctrl_esp_reset(&ctrl, false);
     }
 
     if (mode_to_set >= 0) {

@@ -96,6 +96,10 @@ connect_bd_net [get_bd_ports lane0_data] [get_bd_pins wifisdr/lane0_data]
 create_bd_port -dir I -from 7 -to 0 lane1_data
 connect_bd_net [get_bd_ports lane1_data] [get_bd_pins wifisdr/lane1_data]
 
+# External Hardware Reset Line to ESP32-S3 EN / CHIP_PU pin
+create_bd_port -dir O esp_rst_n
+connect_bd_net [get_bd_ports esp_rst_n] [get_bd_pins wifisdr/esp_rst_n]
+
 # ------------------------------------------------------------------------------
 # 4. AXI Direct Memory Access (AXI DMA) Engine
 # ------------------------------------------------------------------------------

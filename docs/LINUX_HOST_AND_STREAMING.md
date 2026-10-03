@@ -101,6 +101,15 @@ All host utilities are compiled into [`host/bin/`](../host/bin/):
 
   # Reset depacker and FIFOs
   wifisdr-ctl --reset
+
+  # Hardware pulse reset to ESP32 EN/CHIP_PU pin (reboots ESP32)
+  wifisdr-ctl --esp-reset
+
+  # Hold ESP32 in hardware reset (button pressed)
+  wifisdr-ctl --esp-hold
+
+  # Release ESP32 hardware reset (button released)
+  wifisdr-ctl --esp-release
   ```
 
 ### 2. `wifisdr-capture` (High-Speed DMA Stream Capture & Validator)

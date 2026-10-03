@@ -46,6 +46,7 @@ module wifisdr_ctrl_axi #(
     // Core Control Outputs
     output reg                               cfg_test_mode_en,
     output reg  [1:0]                        cfg_test_mode_sel,
+    output reg                               cfg_esp_rst_n,
     output reg  [7:0]                        cfg_test_rate_div,
     output reg                               cfg_soft_rst,
 
@@ -67,9 +68,10 @@ module wifisdr_ctrl_axi #(
             s_axi_wready      <= 1'b0;
             s_axi_bvalid      <= 1'b0;
             s_axi_bresp       <= 2'b00;
-            reg_ctrl          <= 32'h00000000;
+            reg_ctrl          <= 32'h00000010; // Bit 4 default = 1 (ESP32 enabled / not in reset)
             cfg_test_mode_en  <= 1'b0;
             cfg_test_mode_sel <= 2'b00;
+            cfg_esp_rst_n     <= 1'b1;         // Released by default
             cfg_test_rate_div <= 8'd0;
             cfg_soft_rst      <= 1'b0;
         end else begin
@@ -95,6 +97,7 @@ module wifisdr_ctrl_axi #(
 
                     cfg_test_mode_en  <= s_axi_wdata[0];
                     cfg_test_mode_sel <= s_axi_wdata[2:1];
+                    cfg_esp_rst_n     <= s_axi_wdata[4];
                     cfg_test_rate_div <= s_axi_wdata[15:8];
                     cfg_soft_rst      <= s_axi_wdata[31];
                 end

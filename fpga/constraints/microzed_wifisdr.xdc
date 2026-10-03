@@ -52,6 +52,16 @@ set_property PACKAGE_PIN W15 [get_ports {lane1_data[7]}]; # ESP GPIO 14 (IO_L10N
 set_property IOSTANDARD LVCMOS33 [get_ports {lane1_data[*]}]
 
 # ------------------------------------------------------------------------------
+# Hardware Reset Output to ESP32-S3 (EN / CHIP_PU pin)
+# Pin: U13 (Bank 34, IO_L3P_T0_DQS_34) on MBCC-BK0 Header J5
+# Active-low: 0 = Reset asserted (held down), 1 = Released (normal run)
+# ------------------------------------------------------------------------------
+set_property PACKAGE_PIN U13 [get_ports esp_rst_n]
+set_property IOSTANDARD LVCMOS33 [get_ports esp_rst_n]
+set_property DRIVE 8 [get_ports esp_rst_n]
+set_property SLEW SLOW [get_ports esp_rst_n]
+
+# ------------------------------------------------------------------------------
 # Input Synchronization & Asynchronous Clock Groups
 # - GPIO data lines are synchronized via 2-stage synchronizers (ASYNC_REG).
 # - The PS clock (clk_fpga_0 @ 100 MHz) and PL MMCM clocks (clk_20m / 240M / 120M)

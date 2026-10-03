@@ -181,6 +181,7 @@ For hardware validation and host software debugging without requiring physical E
 * **Offset `0x00` - Control Register (CR)**:
   * Bit `[0]`: `cfg_test_mode_en` (1 = Enable on-chip synthetic generator, 0 = Live ESP32 GPIO)
   * Bits `[2:1]`: `cfg_test_mode_sel` (`00` = Monotonic Ramp, `01` = Complex CW Tone, `10` = PRBS Noise)
+  * Bit `[4]`: `cfg_esp_rst_n` (1 = Release reset / running, 0 = Assert hardware reset on ESP32 EN pin)
   * Bits `[15:8]`: `cfg_test_rate_div` (Clock rate divider for test patterns)
   * Bit `[31]`: `soft_rst` (Software reset pulse)
 * **Offset `0x04` - Status Register (SR)**:

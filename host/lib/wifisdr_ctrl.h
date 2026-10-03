@@ -59,6 +59,18 @@ int wifisdr_ctrl_set_mode(wifisdr_ctrl_t *ctx, wifisdr_test_mode_t mode, uint8_t
  */
 int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info);
 
+/**
+ * Control the physical reset line (EN / CHIP_PU) on the ESP32-S3.
+ * assert_reset == true  -> Pulls pin LOW (holds ESP32 in reset / button pressed)
+ * assert_reset == false -> Drives pin HIGH (releases ESP32 reset / normal run)
+ */
+int wifisdr_ctrl_esp_reset(wifisdr_ctrl_t *ctx, bool assert_reset);
+
+/**
+ * Hardware reboot: Pulses ESP32 EN/CHIP_PU low for pulse_ms milliseconds then releases it.
+ */
+int wifisdr_ctrl_esp_pulse_reset(wifisdr_ctrl_t *ctx, uint32_t pulse_ms);
+
 #ifdef __cplusplus
 }
 #endif
