@@ -71,15 +71,6 @@ EOF
 
 sed -i "s|.*BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES.*|BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES=\"${BUILD_DIR}/wifisdr_kconfig.frag\"|" .config
 
-# Prepare custom DTS overlay into kernel tree
-if [ -f "${ROOT_DIR}/os/devicetree/zynq-microzed-wifisdr.dts" ]; then
-    echo "  Configuring custom WiFiSDR device tree overlay..."
-    mkdir -p "${BUILD_DIR}/dts"
-    cp "${ROOT_DIR}/os/devicetree/zynq-microzed-wifisdr.dts" "${BUILD_DIR}/dts/"
-    sed -i 's|BR2_LINUX_KERNEL_INTREE_DTS_NAME="zynq-microzed"|BR2_LINUX_KERNEL_INTREE_DTS_NAME="zynq-microzed-wifisdr"|' .config || true
-    echo "BR2_LINUX_KERNEL_CUSTOM_DTS_PATH=\"${BUILD_DIR}/dts/zynq-microzed-wifisdr.dts\"" >> .config
-fi
-
 # Refresh .config dependencies
 make olddefconfig
 
@@ -112,11 +103,48 @@ IMAGES_DIR="${BUILDROOT_DIR}/output/images"
 [ -f "${IMAGES_DIR}/u-boot.elf" ] && cp "${IMAGES_DIR}/u-boot.elf" "${BUILDROOT_OUT}/"
 [ -f "${IMAGES_DIR}/u-boot.img" ] && cp "${IMAGES_DIR}/u-boot.img" "${BUILDROOT_OUT}/"
 
-# Copy device tree blob
+# Copy and merge WiFiSDR device tree overlay
 DTB_FILE=$(find "${IMAGES_DIR}" -name "*.dtb" | head -n 1)
 if [ -n "${DTB_FILE}" ]; then
-    cp "${DTB_FILE}" "${BUILDROOT_OUT}/devicetree.dtb"
-    cp "${DTB_FILE}" "${BUILDROOT_OUT}/zynq-microzed.dtb"
+    echo "  Merging WiFiSDR DMA & UIO nodes into device tree blob..."
+    dtc -I dtb -O dts "${DTB_FILE}" -o "${BUILD_DIR}/base_tree.dts"
+    cat >> "${BUILD_DIR}/base_tree.dts" << 'EOF'
+
+/ {
+    chosen {
+        bootargs = "console=ttyPS0,115200 root=/dev/mmcblk0p2 rw rootwait uio_pdrv_genirq.of_id=generic-uio";
+    };
+
+    reserved-memory {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+
+        dma_reserved: buffer@30000000 {
+            compatible = "shared-dma-pool";
+            no-map;
+            reg = <0x30000000 0x10000000>;
+        };
+    };
+
+    wifisdr_ctrl: wifisdr_ctrl@43c00000 {
+        compatible = "generic-uio";
+        reg = <0x43c00000 0x10000>;
+        status = "okay";
+    };
+
+    wifisdr_dma: dma@40400000 {
+        compatible = "generic-uio";
+        reg = <0x40400000 0x10000>;
+        interrupt-parent = <&intc>;
+        interrupts = <0 29 4>;
+        status = "okay";
+    };
+};
+EOF
+    dtc -I dts -O dtb "${BUILD_DIR}/base_tree.dts" -o "${BUILDROOT_OUT}/devicetree.dtb"
+    cp "${BUILDROOT_OUT}/devicetree.dtb" "${BUILDROOT_OUT}/zynq-microzed.dtb"
+    echo "  Device tree successfully generated: ${BUILDROOT_OUT}/devicetree.dtb"
 fi
 
 # Copy u-boot to os/boot if missing
