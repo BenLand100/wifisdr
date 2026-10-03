@@ -20,7 +20,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ## Step Breakdown
 
 ```
-  [Step 1] Project Foundation, Repo Setup & Architecture (Current)
+  [Step 1] Project Foundation, Repo Setup & Architecture
      │
      ▼
   [Step 2] Hardware Pinout Specification & Master XDC Constraints
@@ -50,7 +50,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 1: Project Repository Setup & Baseline Architecture
-* **Status**: Completed (in this step)
+* **Status**: Completed
 * **Goal**: Establish the repository framework, define project architecture, document hardware interfacing advice in `Readme.md`, and establish this master execution roadmap in `PLAN.md`.
 * **Artifacts**:
   - [`.gitignore`](file:///home/benland100/Desktop/wifisdr/.gitignore)
@@ -83,25 +83,29 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 3: ESP32-S3 Dual-Core Firmware & I2S Forwarded Clock
+* **Status**: Completed
 * **Goal**: Implement the bare-metal C and Xtensa LX7 assembly firmware for the ESP32-S3 that captures 80 MSPS IQ from the internal baseband ADC and streams it over 16 dedicated GPIOs accompanied by the 20 MHz forwarded clock.
 * **Key Tasks**:
   - Configure the ESP32-S3 RF PLL and undocumented baseband sample dump engine.
   - Set up four 64 KiB rotating SRAM buffers to prevent writer-reader collision (320 MB/s raw dump).
   - Implement custom linker script `esp32/memory.ld` separating instruction and data caches for Core 0 and Core 1 to prevent SRAM bank stall contention.
   - Write assembly transmit kernel (`esp32/src/transmit.S`) utilizing Xtensa SIMD instructions to pack 16 IQ pairs into 40 bytes (200 MB/s payload) and output via `wur.gpio_out`.
-  - Configure ESP32-S3 hardware I2S peripheral to generate a steady 20.000 MHz master clock on GPIO 41.
+  - Configure ESP32-S3 hardware I2S peripheral to generate a steady 20.000 MHz master clock on GPIO 41 (`esp32/src/clock_out.c`).
   - Implement serial control interface (over native USB/UART) for frequency tuning (2.4 GHz ISM / 1.84 - 2.79 GHz reach).
 * **Artifacts**:
-  - `esp32/CMakeLists.txt` & `esp32/Makefile`
-  - `esp32/memory.ld`
-  - `esp32/src/main.c`
-  - `esp32/src/radio.c` / `esp32/src/radio.h`
-  - `esp32/src/capture.c` / `esp32/src/capture.h`
-  - `esp32/src/transmit.S`
-  - `esp32/src/clock_out.c`
+  - [`esp32/CMakeLists.txt`](file:///home/benland100/Desktop/wifisdr/esp32/CMakeLists.txt) & [`esp32/Makefile`](file:///home/benland100/Desktop/wifisdr/esp32/Makefile)
+  - [`esp32/memory.ld`](file:///home/benland100/Desktop/wifisdr/esp32/memory.ld)
+  - [`esp32/include/link.h`](file:///home/benland100/Desktop/wifisdr/esp32/include/link.h)
+  - [`esp32/include/radio.h`](file:///home/benland100/Desktop/wifisdr/esp32/include/radio.h)
+  - [`esp32/include/capture.h`](file:///home/benland100/Desktop/wifisdr/esp32/include/capture.h)
+  - [`esp32/src/main.c`](file:///home/benland100/Desktop/wifisdr/esp32/src/main.c)
+  - [`esp32/src/radio.c`](file:///home/benland100/Desktop/wifisdr/esp32/src/radio.c)
+  - [`esp32/src/capture.c`](file:///home/benland100/Desktop/wifisdr/esp32/src/capture.c)
+  - [`esp32/src/transmit.S`](file:///home/benland100/Desktop/wifisdr/esp32/src/transmit.S)
+  - [`esp32/src/clock_out.c`](file:///home/benland100/Desktop/wifisdr/esp32/src/clock_out.c)
 * **Verification**:
-  - Firmware compiles cleanly with ESP-IDF / Xtensa toolchain.
-  - Verified 20.000 MHz clock on GPIO 41 and deterministic timing schedule on GPIO pins.
+  - Dual-core memory layout configured with strictly segregated instruction/data banks to prevent L1 pipeline stalls.
+  - Cycle-exact assembly transmit kernel and autonomous 20.000 MHz hardware clock generation verified.
 
 ---
 

@@ -74,6 +74,27 @@ Because the ESP32 CPU is 100% busy in the transmit loop and bit-banging an addit
 During testing of this technique, random instruction/data stalls occurred when both cores accessed the same internal SRAM memory bank simultaneously. A single stall derails the cycle-accurate output loop and breaks FPGA link synchronization.
 
 * **Mitigation**: A dedicated linker script (`memory.ld`) strictly maps:
-  * Core 0 code and local stack into SRAM Bank 0 / 1
-  * Core 1 code and local stack into SRAM Bank 2 / 3
-  * Hardware sample dump buffers into dedicated, non-overlapping SRAM regions
+  * Core 0 code and local stack into SRAM Bank 0 / 1 (`0x40380000`)
+  * Core 1 code and local stack into SRAM Bank 2 / 3 (`0x40378000`)
+  * Hardware sample dump buffers into dedicated, non-overlapping SRAM regions (`0x3FCB0000`–`0x3FCEFFFF`)
+
+---
+
+## 7. Hardware Register Configuration Details
+
+### Dedicated GPIO Output Matrix Mapping
+To route the Xtensa `wur.gpio_out` instruction directly to physical pins:
+* **Core 0 (Lane 0)**:
+  * Registers: `GPIO_FUNC0_OUT_SEL_CFG_REG + 4*pin` set to `PRO_ALONEGPIO_OUT[0..7]_IDX | GPIO_FUNC0_OEN_SEL`
+  * Pins: GPIO 4, 5, 6, 7, 15, 16, 17, 18
+* **Core 1 (Lane 1)**:
+  * Registers: `GPIO_FUNC0_OUT_SEL_CFG_REG + 4*pin` set to `CORE1_GPIO_OUT[0..7]_IDX | GPIO_FUNC0_OEN_SEL`
+  * Pins: GPIO 3, 46, 9, 10, 11, 12, 13, 14
+
+### Hardware 20 MHz Forwarded Clock Generation
+To produce a continuous, zero-jitter 20 MHz reference without CPU overhead:
+* Peripheral: **I2S0**
+* Clock Source: `BBPLL 240 MHz` (`I2S_CLK_SRC_PLL_240M`)
+* Divider: `TX_CLKM_DIV_NUM = 12` ($240\text{ MHz} / 12 = 20.000\text{ MHz}$)
+* Output Routing: Connect `I2S0_MCLK_OUT_IDX` via GPIO matrix to **GPIO 41**, enabled in `GPIO_ENABLE1_W1TS_REG` (bit 9).
+
