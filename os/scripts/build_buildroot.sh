@@ -39,8 +39,10 @@ cd "${BUILDROOT_DIR}"
 # Patch host-tar for compatibility with modern host libacl >= 2.3.2
 sed -i 's|HOST_TAR_CONF_OPTS = --without-selinux.*|HOST_TAR_CONF_OPTS = --without-selinux --without-posix-acls --without-xattrs|' "${BUILDROOT_DIR}/package/tar/tar.mk" || true
 
-# Force GNU C17 on modern host compilers (GCC 15/16 default to C23 which breaks older gnulib)
+# Force GNU C17 and -fno-char8_t on modern host compilers (GCC 15/16 default to C23/C++23)
 sed -i 's|HOST_CFLAGS   ?= -O2.*|HOST_CFLAGS   ?= -O2 -std=gnu17|' "${BUILDROOT_DIR}/package/Makefile.in" || true
+sed -i 's|HOST_CXXFLAGS += \$(HOST_CFLAGS)|HOST_CXXFLAGS ?= -O2 -fno-char8_t\nHOST_CXXFLAGS += \$(HOST_CPPFLAGS)|' "${BUILDROOT_DIR}/package/Makefile.in" || true
+sed -i 's|MAKEINFO=missing|MAKEINFO=missing \\\n\tCXXFLAGS_FOR_BUILD="\$(HOST_CXXFLAGS)"|' "${BUILDROOT_DIR}/package/gcc/gcc.mk" || true
 
 # 2. Apply MicroZed baseline configuration
 echo "[2/6] Loading zynq_microzed_defconfig..."
@@ -114,7 +116,10 @@ DTB_FILE=$(find "${IMAGES_DIR}" -name "*.dtb" | head -n 1)
 if [ -n "${DTB_FILE}" ]; then
     echo "  Merging WiFiSDR DMA & UIO nodes into device tree blob..."
     dtc -I dtb -O dts "${DTB_FILE}" -o "${BUILD_DIR}/base_tree.dts"
-    cat >> "${BUILD_DIR}/base_tree.dts" << 'EOF'
+    GIC_PHANDLE=$(grep -A 5 "arm,cortex-a9-gic" "${BUILD_DIR}/base_tree.dts" | grep "phandle =" | head -n 1 | sed -E 's/.*<([^>]+)>.*/\1/')
+    GIC_PHANDLE="${GIC_PHANDLE:-0x04}"
+
+    cat >> "${BUILD_DIR}/base_tree.dts" << EOF
 
 / {
     chosen {
@@ -142,7 +147,7 @@ if [ -n "${DTB_FILE}" ]; then
     wifisdr_dma: dma@40400000 {
         compatible = "generic-uio";
         reg = <0x40400000 0x10000>;
-        interrupt-parent = <&intc>;
+        interrupt-parent = <${GIC_PHANDLE}>;
         interrupts = <0 29 4>;
         status = "okay";
     };
@@ -150,8 +155,24 @@ if [ -n "${DTB_FILE}" ]; then
 EOF
     dtc -I dts -O dtb "${BUILD_DIR}/base_tree.dts" -o "${BUILDROOT_OUT}/devicetree.dtb"
     cp "${BUILDROOT_OUT}/devicetree.dtb" "${BUILDROOT_OUT}/zynq-microzed.dtb"
+    cp "${BUILDROOT_OUT}/devicetree.dtb" "${BUILDROOT_OUT}/system.dtb"
     echo "  Device tree successfully generated: ${BUILDROOT_OUT}/devicetree.dtb"
 fi
+
+# Copy SPL/FSBL boot.bin from buildroot
+if [ -f "${IMAGES_DIR}/boot.bin" ]; then
+    cp "${IMAGES_DIR}/boot.bin" "${BUILDROOT_OUT}/boot.bin"
+    cp "${IMAGES_DIR}/boot.bin" "${OUTPUT_DIR}/BOOT.BIN"
+fi
+[ -f "${IMAGES_DIR}/extlinux.conf" ] && cp "${IMAGES_DIR}/extlinux.conf" "${BUILDROOT_OUT}/extlinux.conf"
+
+# Generate uEnv.txt for U-Boot environment and automated bitstream loading
+cat > "${BUILDROOT_OUT}/uEnv.txt" << 'EOF'
+bootargs=console=ttyPS0,115200 root=/dev/mmcblk0p2 rw rootwait uio_pdrv_genirq.of_id=generic-uio
+bitstream_image=wifisdr.bit
+loadbit_addr=0x2000000
+uenvcmd=if fatload mmc 0 ${loadbit_addr} ${bitstream_image}; then echo "Programming FPGA with ${bitstream_image}..."; fpga loadb 0 ${loadbit_addr} ${filesize}; fi
+EOF
 
 # Copy u-boot to os/boot if missing
 if [ -f "${IMAGES_DIR}/u-boot.elf" ] && [ ! -f "${ROOT_DIR}/os/boot/u-boot.elf" ]; then
