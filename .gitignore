@@ -20,6 +20,9 @@ dist/
 *.hwh
 *.xsa
 *.sysdef
+*.rpt
+*.wdb
+xsim.dir/
 hd_visual/
 vivado*.str
 vivado*.jou

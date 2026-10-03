@@ -110,21 +110,28 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 4: FPGA PL Deserializer, Depacker & MMCM Clocking Core
+* **Status**: Completed
 * **Goal**: Implement the Verilog RTL modules that receive the 16-bit parallel bus, lock to the 20 MHz forwarded clock, frame incoming link units, depack the samples into standard 16-bit I and Q streams, and provide an AXI4-Stream output.
 * **Key Tasks**:
   - MMCM Clock Generator: Multiply 20 MHz clock up to 240 MHz (bit-sample clock) and 120 MHz (word processing clock).
-  - Bus Deserializer: Sample the 16 GPIO lines at calibrated phase points between pin transitions.
-  - Unit Framer & Depacker: Detect synchronization markers, unpack the 2.5-byte/pair format back into signed 10-bit I and 10-bit Q samples (sign-extended to 16 bits), and calculate link unit CRC.
+  - Bus Deserializer & CDC FIFO: Double-buffered sampling with Gray-coded dual-clock FIFO for safe 240 MHz -> 120 MHz crossing.
+  - Unit Framer & Depacker: Detect synchronization markers, unpack 40-byte 16-pair SIMD format into sign-extended 16-bit I and Q samples, and calculate link unit CRC.
+  - On-Demand Synthetic Test Pattern Generator: 3 software-selectable modes (Monotonic Ramp, Complex CW Tone, PRBS Noise) for host/DMA debugging.
   - AXI4-Stream Master: Emit formatted `{Q[15:0], I[15:0]}` sample words on an `m_axis` interface with valid/ready handshake.
   - Simulation Testbench: Self-checking testbench feeding synthetic packed frames and verifying recovered IQ streams and CRC checks.
 * **Artifacts**:
-  - `fpga/hdl/wifisdr_pll.v` (or Clocking Wizard wrapper)
-  - `fpga/hdl/wifisdr_deserializer.v`
-  - `fpga/hdl/wifisdr_depacker.v`
-  - `fpga/hdl/wifisdr_axis_top.v`
-  - `fpga/tb/tb_wifisdr_pipeline.v`
+  - [`fpga/hdl/wifisdr_pll.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_pll.v)
+  - [`fpga/hdl/wifisdr_cdc_fifo.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_cdc_fifo.v)
+  - [`fpga/hdl/wifisdr_deserializer.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_deserializer.v)
+  - [`fpga/hdl/wifisdr_depacker.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_depacker.v)
+  - [`fpga/hdl/wifisdr_test_pattern.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_test_pattern.v)
+  - [`fpga/hdl/wifisdr_axis_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_axis_top.v)
+  - [`fpga/tb/tb_wifisdr_pipeline.v`](file:///home/benland100/Desktop/wifisdr/fpga/tb/tb_wifisdr_pipeline.v)
+  - [`scripts/run_sim.sh`](file:///home/benland100/Desktop/wifisdr/scripts/run_sim.sh)
+  - [`scripts/verify_step4.tcl`](file:///home/benland100/Desktop/wifisdr/scripts/verify_step4.tcl)
 * **Verification**:
-  - Vivado XSim simulation runs cleanly; all synthetic IQ test patterns are recovered with 0 byte errors and matching CRCs.
+  - Vivado 2026.1 synthesis passed with 0 errors and 0 critical warnings for `xc7z010clg400-1` (1,516 total cells; ~3.1% LUT utilization).
+  - Vivado XSim simulation passed with 0 errors across all 4 modes (Counter, Complex CW Tone, PRBS Noise, and Live Radio Frame with matching CRC `0x00004000` and end marker `0x55AA55AA`).
 
 ---
 
