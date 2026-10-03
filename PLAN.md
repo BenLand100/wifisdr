@@ -41,7 +41,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   [Step 7] High-Throughput `rtl_tcp` Server Daemon for Host SDRs (Completed)
      │
      ▼
-  [Step 8] MicroZed OS Build & SD Card Population via Buildroot (Completed)
+  [Step 8] MicroZed OS Build & SD Card Population via Buildroot (In Progress)
      │
      ▼
   [Step 9] Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem
@@ -228,7 +228,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 8: MicroZed OS Build & SD Card Population via Buildroot
-* **Status**: Completed
+* **Status**: In Progress (Scripts & DTS Ready; Compilation & SD Flashing Pending)
 * **Goal**: Automate building the MicroZed Linux OS from source using mainline Buildroot, compile device trees and kernel fragments with UIO and CMA support, and provide an automated deployment script to populate `/media/$USER/BOOT` and `/media/$USER/rootfs` MicroSD card mounts.
 * **Key Tasks**:
   - Mainline Buildroot Setup & Automated Compilation (`os/scripts/build_buildroot.sh`):
