@@ -50,28 +50,19 @@ For the root filesystem on Partition 2, you can use any standard pre-built Debia
 
 ## 3. Option B: Turnkey Mainline Buildroot (Recommended from Source)
 
-Mainline **Buildroot** has native, in-tree support for the MicroZed board via `zynq_microzed_defconfig`. It builds a lightweight, high-performance Linux image (~15 MB total size, boots in under 3 seconds):
+We provide an automated script [`os/scripts/build_buildroot.sh`](../os/scripts/build_buildroot.sh) that clones Buildroot, configures `zynq_microzed_defconfig`, enables Dropbear SSH, adds kernel UIO/CMA fragments, compiles the Linux kernel and rootfs, and cross-compiles the WiFiSDR host tools:
 
 ```bash
-# 1. Clone mainline Buildroot
-git clone https://github.com/buildroot/buildroot.git
-cd buildroot
-
-# 2. Load the official MicroZed configuration
-make zynq_microzed_defconfig
-
-# 3. (Optional) Enable Dropbear SSH and tools via menuconfig
-# Target packages -> Networking -> dropbear (selected by default)
-
-# 4. Build complete toolchain, bootloader, kernel, and rootfs (takes ~15 minutes)
-make -j$(nproc)
+# Run the automated Buildroot build (takes ~15 minutes on a modern PC):
+./os/scripts/build_buildroot.sh
 ```
 
-### Outputs generated in `buildroot/output/images/`:
-* `u-boot.img` & `u-boot.elf`: Second-stage bootloader.
-* `uImage`: Linux kernel for Cortex-A9.
-* `rootfs.tar`: Minimal Linux rootfs (Busybox + Dropbear SSH).
-* `sdcard.img`: Ready-to-flash SD card raw disk image.
+### What this script builds into `outputs/buildroot/`:
+* `uImage`: Linux kernel for Cortex-A9 with UIO and CMA drivers.
+* `devicetree.dtb` / `zynq-microzed.dtb`: MicroZed DTB with 256 MiB uncached DMA buffer.
+* `rootfs.tar`: Lightweight rootfs (~15 MB, Busybox + Dropbear SSH, root password: `root`).
+* `bin/`: Cross-compiled ARMv7 WiFiSDR CLI tools (`wifisdr-ctl`, `wifisdr-capture`, `wifisdr-diag`, `rtl_tcp_server`).
+* `u-boot.elf` & `u-boot.img`: U-Boot second-stage bootloader.
 
 ---
 
@@ -135,32 +126,64 @@ Before inserting the SD card and powering on the MicroZed, set the **Boot Mode J
 
 ---
 
-## 7. Flashing the SD Card: Final Assembly
+## 7. Flashing the SD Card: Automated & Manual Assembly
 
-With your MicroSD card mounted on your PC:
+### Automated Flash with `populate_sdcard.sh` (Recommended)
+
+When your MicroSD card is plugged into your PC and mounted at `/media/$USER/BOOT` and `/media/$USER/rootfs`, run:
+
+```bash
+./os/scripts/populate_sdcard.sh
+```
+
+You can also specify custom mount points:
+```bash
+./os/scripts/populate_sdcard.sh /media/$USER/BOOT /media/$USER/rootfs
+```
+
+The script will automatically:
+1. Verify partition structure and mount permissions.
+2. Package `BOOT.BIN` (using BootGen if needed) and copy it to the `BOOT` partition along with `uImage`, `devicetree.dtb`, and `uEnv.txt`.
+3. Extract `rootfs.tar` onto the `rootfs` partition.
+4. Install WiFiSDR host tools (`wifisdr-ctl`, `wifisdr-capture`, `wifisdr-diag`, `rtl_tcp_server`) into `/usr/bin/`.
+5. Install and enable the boot startup service `/etc/init.d/S90wifisdr`.
+6. Run `sync` and provide safe ejection instructions.
+
+---
+
+### Manual Flash (Alternative)
+
+If populating manually:
 
 1. **Partition 1 (FAT32)**:
    ```bash
    cp outputs/BOOT.BIN /media/$USER/BOOT/
-   cp devicetree.dtb /media/$USER/BOOT/
-   cp uImage /media/$USER/BOOT/
-   cp boot.scr /media/$USER/BOOT/
+   cp outputs/buildroot/devicetree.dtb /media/$USER/BOOT/
+   cp outputs/buildroot/uImage /media/$USER/BOOT/
+   cp outputs/buildroot/uEnv.txt /media/$USER/BOOT/
    ```
 2. **Partition 2 (ext4 RootFS)**:
    ```bash
    # Extract your rootfs (Debian, Buildroot, or PetaLinux)
-   sudo tar -xvf rootfs.tar -C /media/$USER/rootfs/
+   sudo tar -xvf outputs/buildroot/rootfs.tar -C /media/$USER/rootfs/
 
    # Copy WiFiSDR host tools
-   sudo cp host/bin/* /media/$USER/rootfs/usr/bin/
+   sudo cp outputs/buildroot/bin/* /media/$USER/rootfs/usr/bin/
 
    # Install the system startup script (runs at boot)
    sudo cp os/scripts/init_wifisdr.sh /media/$USER/rootfs/etc/init.d/S90wifisdr
    sudo chmod +x /media/$USER/rootfs/etc/init.d/S90wifisdr
+   sync
    ```
-3. Eject the SD card, insert it into the MicroZed, connect an Ethernet cable to your router/PC, and power on the board.
-4. Access via SSH:
+3. Eject the SD card:
+   ```bash
+   udisksctl unmount -b /dev/sdX1
+   udisksctl unmount -b /dev/sdX2
+   ```
+4. Insert into MicroZed, connect an Ethernet cable to your router/PC, and power on the board.
+5. Access via SSH:
    ```bash
    ssh root@192.168.1.100
    wifisdr-diag
    ```
+

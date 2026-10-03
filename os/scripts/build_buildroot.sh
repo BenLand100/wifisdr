@@ -1,0 +1,141 @@
+#!/bin/bash
+# ==============================================================================
+# WiFiSDR Buildroot Automated Build Script for MicroZed (Zynq-7000)
+# ==============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+BUILD_DIR="${ROOT_DIR}/build"
+BUILDROOT_DIR="${BUILD_DIR}/buildroot"
+OUTPUT_DIR="${ROOT_DIR}/outputs"
+BUILDROOT_OUT="${OUTPUT_DIR}/buildroot"
+
+BUILDROOT_REPO="https://github.com/buildroot/buildroot.git"
+BUILDROOT_TAG="2024.02.x"
+
+echo "======================================================================"
+echo " WiFiSDR MicroZed Buildroot Generator"
+echo "======================================================================"
+echo " Root directory:       ${ROOT_DIR}"
+echo " Build directory:      ${BUILDROOT_DIR}"
+echo " Output directory:     ${BUILDROOT_OUT}"
+echo "======================================================================"
+
+mkdir -p "${BUILD_DIR}"
+mkdir -p "${BUILDROOT_OUT}/bin"
+mkdir -p "${OUTPUT_DIR}"
+
+# 1. Clone or update Buildroot
+if [ ! -d "${BUILDROOT_DIR}/.git" ]; then
+    echo "[1/6] Cloning Buildroot (${BUILDROOT_TAG})..."
+    git clone --depth 1 -b "${BUILDROOT_TAG}" "${BUILDROOT_REPO}" "${BUILDROOT_DIR}"
+else
+    echo "[1/6] Buildroot source already exists in ${BUILDROOT_DIR}"
+fi
+
+cd "${BUILDROOT_DIR}"
+
+# 2. Apply MicroZed baseline configuration
+echo "[2/6] Loading zynq_microzed_defconfig..."
+make zynq_microzed_defconfig
+
+# 3. Apply WiFiSDR Customizations to Buildroot .config
+echo "[3/6] Applying WiFiSDR configuration fragments..."
+
+cat >> .config << 'EOF'
+# WiFiSDR Custom System Configuration
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_EUDEV=y
+BR2_PACKAGE_DROPBEAR=y
+BR2_PACKAGE_DROPBEAR_DISABLE_REVERSEDNS=y
+BR2_TARGET_GENERIC_ROOT_PASSWD="root"
+BR2_TARGET_GENERIC_HOSTNAME="wifisdr-microzed"
+BR2_TARGET_GENERIC_ISSUE="Welcome to WiFiSDR (MicroZed Zynq-7000)\n"
+
+# Enable Linux Kernel UIO and CMA drivers for 80 MSPS DMA Ring
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL)/wifisdr_kconfig.frag"
+EOF
+
+# Create Linux Kernel config fragment
+cat > "${BUILD_DIR}/wifisdr_kconfig.frag" << 'EOF'
+CONFIG_UIO=y
+CONFIG_UIO_PDRV_GENIRQ=y
+CONFIG_CMA=y
+CONFIG_DMA_CMA=y
+CONFIG_CMA_SIZE_MBYTES=256
+CONFIG_ARM_ERRATA_764369=y
+CONFIG_CPU_FREQ=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y
+CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
+EOF
+
+sed -i "s|.*BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES.*|BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES=\"${BUILD_DIR}/wifisdr_kconfig.frag\"|" .config
+
+# Prepare custom DTS overlay into kernel tree
+if [ -f "${ROOT_DIR}/os/devicetree/zynq-microzed-wifisdr.dts" ]; then
+    echo "  Configuring custom WiFiSDR device tree overlay..."
+    mkdir -p "${BUILD_DIR}/dts"
+    cp "${ROOT_DIR}/os/devicetree/zynq-microzed-wifisdr.dts" "${BUILD_DIR}/dts/"
+    sed -i 's|BR2_LINUX_KERNEL_INTREE_DTS_NAME="zynq-microzed"|BR2_LINUX_KERNEL_INTREE_DTS_NAME="zynq-microzed-wifisdr"|' .config || true
+    echo "BR2_LINUX_KERNEL_CUSTOM_DTS_PATH=\"${BUILD_DIR}/dts/zynq-microzed-wifisdr.dts\"" >> .config
+fi
+
+# Refresh .config dependencies
+make olddefconfig
+
+# 4. Build complete Linux image and cross-compiler
+echo "[4/6] Compiling Buildroot OS (Kernel, Toolchain, RootFS)..."
+make -j"$(nproc)"
+
+# 5. Cross-compile WiFiSDR Host Tools with generated ARM toolchain
+echo "[5/6] Cross-compiling WiFiSDR host tools for ARM Cortex-A9..."
+CROSS_CC=$(find "${BUILDROOT_DIR}/output/host/bin" -name "*linux*gcc" -type l -o -name "*linux*gcc" -type f | head -n 1)
+
+if [ -n "${CROSS_CC}" ] && [ -x "${CROSS_CC}" ]; then
+    echo "  Using cross-compiler: ${CROSS_CC}"
+    make -C "${ROOT_DIR}/host" clean
+    make -C "${ROOT_DIR}/host" CC="${CROSS_CC}" all
+    cp "${ROOT_DIR}/host/bin/"* "${BUILDROOT_OUT}/bin/"
+else
+    echo "  Warning: Buildroot cross-compiler not found, using native build."
+    make -C "${ROOT_DIR}/host" clean
+    make -C "${ROOT_DIR}/host" all
+    cp "${ROOT_DIR}/host/bin/"* "${BUILDROOT_OUT}/bin/"
+fi
+
+# 6. Collect Output Artifacts
+echo "[6/6] Collecting output images into ${BUILDROOT_OUT}..."
+
+IMAGES_DIR="${BUILDROOT_DIR}/output/images"
+[ -f "${IMAGES_DIR}/uImage" ] && cp "${IMAGES_DIR}/uImage" "${BUILDROOT_OUT}/"
+[ -f "${IMAGES_DIR}/rootfs.tar" ] && cp "${IMAGES_DIR}/rootfs.tar" "${BUILDROOT_OUT}/"
+[ -f "${IMAGES_DIR}/u-boot.elf" ] && cp "${IMAGES_DIR}/u-boot.elf" "${BUILDROOT_OUT}/"
+[ -f "${IMAGES_DIR}/u-boot.img" ] && cp "${IMAGES_DIR}/u-boot.img" "${BUILDROOT_OUT}/"
+
+# Copy device tree blob
+DTB_FILE=$(find "${IMAGES_DIR}" -name "*.dtb" | head -n 1)
+if [ -n "${DTB_FILE}" ]; then
+    cp "${DTB_FILE}" "${BUILDROOT_OUT}/devicetree.dtb"
+    cp "${DTB_FILE}" "${BUILDROOT_OUT}/zynq-microzed.dtb"
+fi
+
+# Copy u-boot to os/boot if missing
+if [ -f "${IMAGES_DIR}/u-boot.elf" ] && [ ! -f "${ROOT_DIR}/os/boot/u-boot.elf" ]; then
+    mkdir -p "${ROOT_DIR}/os/boot"
+    cp "${IMAGES_DIR}/u-boot.elf" "${ROOT_DIR}/os/boot/u-boot.elf"
+fi
+
+# Package BOOT.BIN if FSBL is available
+if [ -f "${ROOT_DIR}/os/boot/fsbl.elf" ] && [ -f "${OUTPUT_DIR}/wifisdr.bit" ]; then
+    echo "  Packaging BOOT.BIN..."
+    "${ROOT_DIR}/os/scripts/package_bootbin.sh" || true
+fi
+
+echo ""
+echo "======================================================================"
+echo " Buildroot Build Completed Successfully!"
+echo " Images available in: ${BUILDROOT_OUT}"
+ls -la "${BUILDROOT_OUT}"
+echo "======================================================================"
+echo "You can now run: ./os/scripts/populate_sdcard.sh"
+echo "======================================================================"
