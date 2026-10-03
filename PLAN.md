@@ -229,7 +229,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ### Step 8: MicroZed OS Build & SD Card Population via Buildroot
 * **Status**: In Progress (Scripts & DTS Ready; Compilation & SD Flashing Pending)
-* **Goal**: Automate building the MicroZed Linux OS from source using mainline Buildroot, compile device trees and kernel fragments with UIO and CMA support, and provide an automated deployment script to populate `/media/$USER/BOOT` and `/media/$USER/rootfs` MicroSD card mounts.
+* **Goal**: Automate building the MicroZed Linux OS from source using mainline Buildroot, compile device trees and kernel fragments with UIO and CMA support, and provide an automated deployment script to populate `/run/media/$USER/BOOT` and `/run/media/$USER/rootfs` MicroSD card mounts.
 * **Key Tasks**:
   - Mainline Buildroot Setup & Automated Compilation (`os/scripts/build_buildroot.sh`):
     - Configure for `zynq_microzed_defconfig`.
@@ -241,7 +241,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
     - Declare UIO nodes for AXI DMA engine (`0x40400000`) and WiFiSDR control registers (`0x43C00000`).
     - Configure Gigabit Ethernet (`gem0`) and Marvell PHY.
   - Automated SD Card Mount Populator (`os/scripts/populate_sdcard.sh`):
-    - Autodetect `/media/$USER/BOOT` and `/media/$USER/rootfs` mounts (or accept user-specified paths).
+    - Autodetect `/run/media/$USER/BOOT` and `/run/media/$USER/rootfs` mounts (or accept user-specified paths).
     - Stage `BOOT.BIN`, `uImage`, `devicetree.dtb`, and `uEnv.txt` into Partition 1 (FAT32).
     - Unpack `rootfs.tar` onto Partition 2 (ext4), copy cross-compiled WiFiSDR CLI utilities and server (`wifisdr-*`, `rtl_tcp_server`) into `/usr/bin/`, and register the startup service `/etc/init.d/S90wifisdr`.
 * **Artifacts**:

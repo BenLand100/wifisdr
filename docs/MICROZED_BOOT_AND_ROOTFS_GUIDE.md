@@ -130,7 +130,7 @@ Before inserting the SD card and powering on the MicroZed, set the **Boot Mode J
 
 ### Automated Flash with `populate_sdcard.sh` (Recommended)
 
-When your MicroSD card is plugged into your PC and mounted at `/media/$USER/BOOT` and `/media/$USER/rootfs`, run:
+When your MicroSD card is plugged into your PC and mounted at `/run/media/$USER/BOOT` and `/run/media/$USER/rootfs` (or `/media/$USER/...`), run:
 
 ```bash
 ./os/scripts/populate_sdcard.sh
@@ -138,7 +138,7 @@ When your MicroSD card is plugged into your PC and mounted at `/media/$USER/BOOT
 
 You can also specify custom mount points:
 ```bash
-./os/scripts/populate_sdcard.sh /media/$USER/BOOT /media/$USER/rootfs
+./os/scripts/populate_sdcard.sh /run/media/$USER/BOOT /run/media/$USER/rootfs
 ```
 
 The script will automatically:
@@ -157,22 +157,22 @@ If populating manually:
 
 1. **Partition 1 (FAT32)**:
    ```bash
-   cp outputs/BOOT.BIN /media/$USER/BOOT/
-   cp outputs/buildroot/devicetree.dtb /media/$USER/BOOT/
-   cp outputs/buildroot/uImage /media/$USER/BOOT/
-   cp outputs/buildroot/uEnv.txt /media/$USER/BOOT/
+   cp outputs/BOOT.BIN /run/media/$USER/BOOT/
+   cp outputs/buildroot/devicetree.dtb /run/media/$USER/BOOT/
+   cp outputs/buildroot/uImage /run/media/$USER/BOOT/
+   cp outputs/buildroot/uEnv.txt /run/media/$USER/BOOT/
    ```
 2. **Partition 2 (ext4 RootFS)**:
    ```bash
    # Extract your rootfs (Debian, Buildroot, or PetaLinux)
-   sudo tar -xvf outputs/buildroot/rootfs.tar -C /media/$USER/rootfs/
+   sudo tar -xvf outputs/buildroot/rootfs.tar -C /run/media/$USER/rootfs/
 
    # Copy WiFiSDR host tools
-   sudo cp outputs/buildroot/bin/* /media/$USER/rootfs/usr/bin/
+   sudo cp outputs/buildroot/bin/* /run/media/$USER/rootfs/usr/bin/
 
    # Install the system startup script (runs at boot)
-   sudo cp os/scripts/init_wifisdr.sh /media/$USER/rootfs/etc/init.d/S90wifisdr
-   sudo chmod +x /media/$USER/rootfs/etc/init.d/S90wifisdr
+   sudo cp os/scripts/init_wifisdr.sh /run/media/$USER/rootfs/etc/init.d/S90wifisdr
+   sudo chmod +x /run/media/$USER/rootfs/etc/init.d/S90wifisdr
    sync
    ```
 3. Eject the SD card:

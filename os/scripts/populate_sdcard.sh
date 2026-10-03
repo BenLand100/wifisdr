@@ -24,11 +24,9 @@ autodetect_mount() {
             echo "${m}"
             return 0
         elif [ -d "${m}" ]; then
-            # Directory exists and is non-empty
-            if [ -n "$(ls -A "${m}" 2>/dev/null || true)" ]; then
-                echo "${m}"
-                return 0
-            fi
+            # Directory exists
+            echo "${m}"
+            return 0
         fi
     done
     return 1
@@ -38,10 +36,10 @@ CURRENT_USER="${USER:-$(whoami)}"
 
 if [ -z "${BOOT_MOUNT}" ]; then
     BOOT_CANDIDATES=(
-        "/media/${CURRENT_USER}/BOOT"
-        "/media/${CURRENT_USER}/boot"
         "/run/media/${CURRENT_USER}/BOOT"
         "/run/media/${CURRENT_USER}/boot"
+        "/media/${CURRENT_USER}/BOOT"
+        "/media/${CURRENT_USER}/boot"
         "/mnt/BOOT"
         "/mnt/boot"
     )
@@ -50,23 +48,23 @@ fi
 
 if [ -z "${ROOTFS_MOUNT}" ]; then
     ROOTFS_CANDIDATES=(
-        "/media/${CURRENT_USER}/rootfs"
-        "/media/${CURRENT_USER}/ROOTFS"
         "/run/media/${CURRENT_USER}/rootfs"
         "/run/media/${CURRENT_USER}/ROOTFS"
+        "/media/${CURRENT_USER}/rootfs"
+        "/media/${CURRENT_USER}/ROOTFS"
         "/mnt/rootfs"
     )
     ROOTFS_MOUNT=$(autodetect_mount "${ROOTFS_CANDIDATES[@]}" || true)
 fi
 
 if [ -z "${BOOT_MOUNT}" ] || [ -z "${ROOTFS_MOUNT}" ]; then
-    echo "Error: Could not autodetect /media/${CURRENT_USER}/BOOT and /media/${CURRENT_USER}/rootfs."
+    echo "Error: Could not autodetect /run/media/${CURRENT_USER}/BOOT and /run/media/${CURRENT_USER}/rootfs (or /media/...)."
     echo ""
     echo "Usage:"
     echo "  $0 <BOOT_MOUNT_PATH> <ROOTFS_MOUNT_PATH>"
     echo ""
     echo "Example:"
-    echo "  $0 /media/${CURRENT_USER}/BOOT /media/${CURRENT_USER}/rootfs"
+    echo "  $0 /run/media/${CURRENT_USER}/BOOT /run/media/${CURRENT_USER}/rootfs"
     echo ""
     echo "Please insert your MicroSD card and ensure both partitions are mounted."
     exit 1
