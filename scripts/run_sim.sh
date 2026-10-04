@@ -1,29 +1,26 @@
 #!/usr/bin/env bash
+# Run the self-checking pipeline testbench with Vivado XSim (real MMCME2 model).
 set -e
 
-VIVADO_BIN="/opt/vivado/2026.1/Vivado/bin"
+VIVADO_BIN="${VIVADO_BIN:-/opt/vivado/2026.1/Vivado/bin}"
+export PATH="$VIVADO_BIN:$PATH"
+GLBL="$(dirname "$VIVADO_BIN")/data/verilog/src/glbl.v"
 
-if command -v xvlog &>/dev/null; then
-    echo "Running simulation with Vivado XSim..."
-    xvlog --nolog \
-        fpga/hdl/wifisdr_cdc_fifo.v \
-        fpga/hdl/wifisdr_pll.v \
-        fpga/hdl/wifisdr_deserializer.v \
-        fpga/hdl/wifisdr_depacker.v \
-        fpga/hdl/wifisdr_test_pattern.v \
-        fpga/hdl/wifisdr_axis_top.v \
-        fpga/tb/tb_wifisdr_pipeline.v
-    xelab --nolog -debug typical -L unisims_ver work.tb_wifisdr_pipeline -s tb_sim
-    xsim --nolog tb_sim -R
-else
-    echo "Running simulation with Icarus Verilog (iverilog)..."
-    iverilog -g2012 -o /tmp/tb_sim \
-        fpga/tb/sim_pll.v \
-        fpga/hdl/wifisdr_cdc_fifo.v \
-        fpga/hdl/wifisdr_deserializer.v \
-        fpga/hdl/wifisdr_depacker.v \
-        fpga/hdl/wifisdr_test_pattern.v \
-        fpga/hdl/wifisdr_axis_top.v \
-        fpga/tb/tb_wifisdr_pipeline.v
-    vvp /tmp/tb_sim
-fi
+cd "$(dirname "$0")/.."
+SIMDIR=build/xsim
+mkdir -p "$SIMDIR"
+cd "$SIMDIR"
+ROOT=../..
+
+xvlog --nolog "$GLBL" \
+    $ROOT/fpga/hdl/wifisdr_pll.v \
+    $ROOT/fpga/hdl/wifisdr_sfifo.v \
+    $ROOT/fpga/hdl/wifisdr_lane_rx.v \
+    $ROOT/fpga/hdl/wifisdr_deserializer.v \
+    $ROOT/fpga/hdl/wifisdr_depacker.v \
+    $ROOT/fpga/hdl/wifisdr_test_pattern.v \
+    $ROOT/fpga/hdl/wifisdr_axis_out.v \
+    $ROOT/fpga/hdl/wifisdr_axis_top.v \
+    $ROOT/fpga/tb/tb_wifisdr_pipeline.v
+xelab --nolog -debug typical -L unisims_ver work.tb_wifisdr_pipeline work.glbl -s tb_sim
+xsim --nolog tb_sim -R

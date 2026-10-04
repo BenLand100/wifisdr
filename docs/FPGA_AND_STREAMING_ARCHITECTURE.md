@@ -7,52 +7,77 @@ This document records the architectural details of the FPGA Programmable Logic (
 ## 1. PL Clocking Architecture
 
 ```
-  ESP32-S3 Forwarded Clock
-       [GPIO 41]
-           │ 20.000 MHz
-           ▼
-    +─────────────+
-    |   IBUFG     | (Pin U18, IO_L12P_T1_MRCC_34)
-    +─────────────+
-           │
-           ▼
-    +─────────────+
-    | MMCME2_ADV  | (Custom MMCM Primitive Core)
-    +─────────────+
-           ├───────────────► 240.000 MHz (CLK_240M: Input Pin Sampler & CDC FIFO Write)
-           ├───────────────► 120.000 MHz (CLK_120M: Depacker, Test Pattern & AXI4-Stream Master)
-           └───────────────►  50.000 MHz (CLK_50M: AXI-Lite & Peripheral Control)
+  ESP32-S3 Forwarded Clock (GPIO 41, 20 MHz) ─► IBUFG (U18, MRCC) ─► MMCME2_ADV (VCO 1200 MHz)
+      ├─► 240.000 MHz  CLK_240M : pin sampler / lane receivers (wifisdr_lane_rx)
+      ├─►  80.000 MHz  CLK_80M  : lane FIFOs, merger, depacker, test pattern, AXIS out stage
+      └─►  50.000 MHz  CLK_50M  : spare
+
+  Zynq PS FCLK_CLK0 (100 MHz) : AXI-Lite, AXI DMA (SG + S2MM), SmartConnect, HP0
 ```
 
-* **Reference Input**: 20.000 MHz clock from ESP32-S3 GPIO 41 connected to MRCC pin `U18` on Bank 34.
-* **MMCM Frequency Synthesis**:
-  * VCO Frequency: 1200.000 MHz (`CLKFBOUT_MULT_F = 60.0`, `DIVCLK_DIVIDE = 1`).
-  * `CLKOUT0` (240.000 MHz): `DIVIDE = 5.0` (Bus sampling clock).
-  * `CLKOUT1` (80.000 MHz): `DIVIDE = 15` (Historical 80 MHz recovered clock).
-  * `CLKOUT2` (50.000 MHz): `DIVIDE = 24` (Auxiliary / AXI-Lite clock).
-* **Reset Synchronizer**: An active-high asynchronous reset synchronizer holds the pipeline in reset until the MMCM is locked (`LOCKED == 1`).
+* **Reference Input**: 20.000 MHz from ESP32-S3 GPIO 41 on MRCC pin `U18` (Bank 34).
+* **MMCM**: `CLKFBOUT_MULT_F = 60`, `CLKOUT0 = /5 = 240 MHz`, `CLKOUT1 = /15 = 80 MHz`, `CLKOUT2 = /24 = 50 MHz`.
+  **Naming note**: the "120 MHz" clock referred to in older revisions/docs has always been 80 MHz in hardware
+  (1200/15). RTL names were corrected to `clk_80m`. 80 MHz x 1 sample/clk = exactly the 80 MSPS sample rate.
+* **Reset**: asynchronous-assert / synchronous-release reset in the 80 MHz domain, held until MMCM `LOCKED`.
+* `set_clock_groups -asynchronous` separates only {PS `clk_fpga_0`} from {`clk_20m` and its MMCM outputs}.
+  240 MHz <-> 80 MHz stay in one group and are timed normally (they are phase-locked 3:1).
 
-### Architectural Vulnerability: AXI DMA S2MM External Clock Dependency
-In earlier revisions, the AXI DMA S2MM interface clock `m_axi_s2mm_aclk` and SmartConnect `aclk1` were wired to `wifisdr/m_axis_aclk` (derived from the ESP32 forwarded clock). 
-* **Failure Mode**: When the ESP32 is unprogrammed, held in reset, or rebooting, the MMCM loses lock, freezing `m_axi_s2mm_aclk`. Per Xilinx PG021, AXI DMA resets require active clock edges on `m_axi_s2mm_aclk`. Quiescence on this clock causes DMA resets and SmartConnect HP0 transactions to hang indefinitely, crashing Linux user space and locking up the kernel.
-* **Target Architecture**: The entire AXI DMA engine (`s_axi_lite_aclk`, `m_axi_sg_aclk`, `m_axi_s2mm_aclk`) and SmartConnect are clocked by the rock-solid on-board 100 MHz PS clock (`FCLK_CLK0`). Stream data crosses from the 240 MHz sampling domain directly into the 100 MHz PS clock domain via an XPM asynchronous FIFO (`xpm_fifo_async`), completely isolating the Zynq HP bus from external clock state.
+### AXI DMA clocking (fixed in Step 11)
+Previously `m_axi_s2mm_aclk` and `smc_hp/aclk1` were wired to the ESP32-derived 80 MHz clock. If the ESP32 was
+reset/unprogrammed the MMCM lost lock, the S2MM clock stopped, and DMA/HP0 transactions hung (kernel lockups).
+Now the **entire DMA + SmartConnect + HP0 path runs on `FCLK_CLK0` (100 MHz)**. The only crossing from the
+ESP32 clock domain is one Xilinx `axis_data_fifo` (IS_ACLK_ASYNC=1, depth 4096 x 32 b) instance `axis_cdc`
+in `create_bd.tcl`, 80 MHz (write) -> 100 MHz (read). 100 MHz x 4 B = 400 MB/s >= 320 MB/s payload (80 MSPS x 4 B).
 
 ---
 
 ## 2. Bus Deserializer & Lane Synchronization
 
-### Architectural Vulnerability: Dual-Core Software Launch Skew
-In earlier revisions, the deserializer waited for a joint 16-bit preamble: `{Lane 1, Lane 0} == 16'hA55A` (Core 1 = `0xA5`, Core 0 = `0x5A`) held for 4 samples (12 CPU cycles = 50 ns).
-* **Failure Mode**: ESP32 Core 0 and Core 1 synchronize via FreeRTOS C memory spin-locks before calling assembly transmit kernels. Memory bus arbitration and cache invalidation introduce a 5 to 20 CPU cycle launch skew between the two cores. As a result, Core 0's 12-cycle preamble has already ended before Core 1's preamble arrives. The pins never equal `0xA55A` simultaneously, preventing frame start detection.
-* **Target Architecture**: 
-  1. **Independent Lane Preamble Detectors**: Lane 0 and Lane 1 each detect their own start delimiter independently (e.g. Lane 0 detects `0x5A`, Lane 1 detects `0xA5`).
-  2. **Elastic Deskew Buffers**: Samples from each lane are written into independent elastic FIFOs. The sample pairing engine waits until *both* FIFOs contain valid data, aligning Sample 0 of I with Sample 0 of Q regardless of inter-core launch jitter.
+### Bus format (per lane, each byte held 3 cycles of 240 MHz = 80 MSPS)
+`PREAMBLE x4 | 16,384 sample bytes | TRAILER x4 | idle(0x00)`; Lane 0 (I): preamble `0x5A`, trailer `0xAA`;
+Lane 1 (Q): preamble `0xA5`, trailer `0x55`. Verified against `esp32/main/transmit.S`.
+
+### Launch skew
+ESP32 Core 0 and Core 1 launch their kernels 5-20+ cycles apart, so the preambles never overlap. The old joint
+`{Q,I} == 0xA55A` detector could never fire. Current design:
+
+1. `wifisdr_lane_rx` (x2, 240 MHz): each lane has its **own** preamble detector (run of >= 9 and <= 13 cycles
+   of its preamble byte, then the first different cycle is cycle 0 of sample 0; longer runs mean sample 0 equals
+   the preamble byte, so that frame is skipped rather than mis-aligned). The sample is taken in the **centre**
+   (cycle 1 of 3) of each 3-cycle window. Output `{byte, sync, valid}` is held for 3 cycles per sample.
+2. **240 -> 80 MHz needs no CDC FIFO**: both clocks come from the same MMCM (3:1, phase locked), the output
+   register is stable for 3 cycles, so the 80 MHz edge captures every sample exactly once. This removed the old
+   Gray-code FIFO (and its `WNS = -0.092 ns` full-flag path).
+3. `wifisdr_sfifo` (x2, 32 deep, 80 MHz): per-lane elastic buffers absorb the inter-core skew.
+4. Merger (`wifisdr_deserializer`): pops I and Q together only when both have data and agree on the
+   frame-start flag. Mismatch handling:
+   * one lane has a sync-flagged entry, other doesn't -> the stale entry is discarded until both are at a frame start;
+   * one lane empty for 32 consecutive cycles -> the orphan data is discarded (lane missed its preamble);
+   * FIFO overflow -> unlock until next frame start.
+   Each of these raises `lane_error` which sets the sticky `stat_crc_mismatch` status bit.
+   Skew tolerance is limited by lane FIFO depth/timeout (tested: lane 1 early by 7, late by 20 cycles).
+
+### Sample Depacker
+`wifisdr_depacker` sign-extends the 8-bit I/Q to 16 bit, counts 16,384 samples/frame, asserts `tlast` on the
+last sample, and maintains `frame_count` / `current_seq`. A new frame start while one is active (truncated frame)
+also sets the sticky error bit (known limitation: that truncated packet gets no TLAST).
+
+### Backpressure (`wifisdr_axis_out`)
+The ESP32 cannot be stalled, so on `m_axis_tready` low the PL drops data instead of violating AXI-Stream rules
+(`tdata/tlast` stable while `tvalid && !tready`). On overflow the rest of the frame is discarded and one zero-data
+beat with `TLAST` is emitted as soon as the output register frees, so DMA descriptors always receive a terminated
+(short) packet and later frames remain aligned. If *no* beat of a frame was forwarded, nothing is emitted for it.
+Overflow sets the sticky `stat_crc_mismatch` bit. (Drop counter exists in RTL, not yet mapped to a register.)
+
+### Verification (`scripts/run_sim.sh`, Vivado XSim with real MMCME2 model)
+Self-checking testbench `fpga/tb/tb_wifisdr_pipeline.v` builds frames exactly like `transmit.S` (3 cycles/sample,
+preamble/trailer) with payload bytes that equal the preamble values, and checks every sample + TLAST:
+test pattern modes; live frames with lane-1 skews 0/+5/-7/+20/+1/-2 cycles (0 mismatches, `frame_count` = 6,
+no error flag); lane-1 preamble lost then recovery; mid-frame `tready` stall (3990 beats then TLAST, error flagged)
+then clean recovery frame; AXI-Stream stability monitor on all outputs.
 
 ---
-
-## 3. CDC FIFO & Timing Closure at 240 MHz
-* **Hand-Rolled CDC FIFO Limitation**: The custom behavioral FIFO in `wifisdr_cdc_fifo.v` calculates `wr_full` combinatorially and fans out across 544 slice registers, resulting in negative slack (`WNS = -0.092 ns`) under the 4.167 ns timing budget of the 240 MHz clock domain.
-* **Target Architecture**: Replace with Xilinx Parameterized Macro `xpm_fifo_async` using distributed RAM primitive. XPM automatically handles Gray-code pointer synchronization, full/empty generation with register retiming, and guaranteed timing closure in 7-series PL.
 
 ---
 
@@ -262,7 +287,7 @@ During the RTL and Block Design integration in Vivado 2026.1, several critical t
 * **Root Cause**:
   In standard textbook Gray-code FIFO implementations, the write-full flag is often computed speculatively using `wr_gray_next`:
   $$\text{wr\_full} = (\text{wr\_gray\_next} == \{\sim\text{rd\_gray\_sync2}[\dots], \text{rd\_gray\_sync2}[\dots]\})$$
-  However, `wr_gray_next` was derived from `wr_bin_next = wr_bin + (wr_en \& \sim wr\_full)`. Because `wr_full` gated `wr_bin_next`, which computed `wr_gray_next`, which drove `wr_full`, a circular combinatorial path was synthesized through the LUT network.
+  However, `wr_gray_next` was derived from `wr_bin_next = wr_bin + (wr_en & \sim wr\_full)`. Because `wr_full` gated `wr_bin_next`, which computed `wr_gray_next`, which drove `wr_full`, a circular combinatorial path was synthesized through the LUT network.
 * **Resolution**:
   Evaluate `wr_full` using the **registered** Gray pointer `wr_gray` against `rd_gray_sync2`. The write pointer increment is un-gated (`wr_bin_next = wr_bin + 1'b1`), and the write enable to the distributed RAM write port is gated cleanly by `wr_en & ~wr_full`. This breaks the feedback cycle completely without degrading FIFO throughput.
 

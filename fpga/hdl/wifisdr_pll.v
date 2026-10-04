@@ -1,5 +1,5 @@
 // ==============================================================================
-// WiFiSDR MMCM Clock Synthesizer (20 MHz -> 240 MHz, 120 MHz, 50 MHz)
+// WiFiSDR MMCM Clock Synthesizer (20 MHz -> 240 MHz, 80 MHz, 50 MHz)
 // Target: Xilinx 7-Series / Zynq-7000 (MMCME2_ADV)
 // ==============================================================================
 
@@ -11,7 +11,7 @@ module wifisdr_pll #(
     input  wire clk_in20m,  // 20 MHz input from ESP32-S3 GPIO 41 (MRCC pin)
     input  wire reset,      // Asynchronous active-high reset
     output wire clk_240m,   // 240 MHz sampling clock
-    output wire clk_120m,   // 120 MHz processing & AXI-Stream clock
+    output wire clk_80m,   // 80 MHz processing & AXI-Stream clock
     output wire clk_50m,    // 50 MHz auxiliary / control clock
     output wire locked      // MMCM locked output
 );
@@ -41,7 +41,7 @@ module wifisdr_pll #(
 
     BUFG bufg_clk1 (
         .I(clk1_unbuf),
-        .O(clk_120m)
+        .O(clk_80m)
     );
 
     BUFG bufg_clk2 (

@@ -9,7 +9,7 @@
 `timescale 1ns / 1ps
 
 module wifisdr_test_pattern (
-    input  wire        clk,            // Processing clock (120 MHz)
+    input  wire        clk,            // Processing clock (80 MHz)
     input  wire        reset,          // Active-high reset
     input  wire        enable,         // Test pattern enable
     input  wire [1:0]  mode,           // 00=Counter, 01=Complex Tone, 10=PRBS

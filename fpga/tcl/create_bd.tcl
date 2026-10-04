@@ -116,13 +116,30 @@ set_property -dict [list \
     CONFIG.c_sg_length_width {23} \
 ] $dma
 
-# Connect AXI4-Stream from WiFiSDR to DMA S2MM
-connect_bd_intf_net [get_bd_intf_pins wifisdr/m_axis] [get_bd_intf_pins dma/S_AXIS_S2MM]
+# Asynchronous AXI4-Stream FIFO: wifisdr 80 MHz (ESP32-derived MMCM clock) -> PS 100 MHz.
+# The whole DMA/HP0 path runs from the PS FCLK_CLK0 so an ESP32 reset / missing
+# forwarded clock can never freeze the AXI fabric.
+set axis_cdc [create_bd_cell -type ip -vlnv xilinx.com:ip:axis_data_fifo:2.0 axis_cdc]
+set_property -dict [list \
+    CONFIG.IS_ACLK_ASYNC {1} \
+    CONFIG.FIFO_DEPTH {4096} \
+    CONFIG.TDATA_NUM_BYTES {4} \
+    CONFIG.HAS_TKEEP {1} \
+    CONFIG.HAS_TLAST {1} \
+    CONFIG.SYNCHRONIZATION_STAGES {3} \
+] $axis_cdc
 
-# Clocks and resets to DMA
+connect_bd_intf_net [get_bd_intf_pins wifisdr/m_axis] [get_bd_intf_pins axis_cdc/S_AXIS]
+connect_bd_intf_net [get_bd_intf_pins axis_cdc/M_AXIS] [get_bd_intf_pins dma/S_AXIS_S2MM]
+
+connect_bd_net [get_bd_pins wifisdr/m_axis_aclk]    [get_bd_pins axis_cdc/s_axis_aclk]
+connect_bd_net [get_bd_pins ps7/FCLK_CLK0]          [get_bd_pins axis_cdc/m_axis_aclk]
+connect_bd_net [get_bd_pins wifisdr/m_axis_aresetn] [get_bd_pins axis_cdc/s_axis_aresetn]
+
+# Clocks and resets to DMA (everything on the PS 100 MHz clock)
 connect_bd_net [get_bd_pins ps7/FCLK_CLK0] [get_bd_pins dma/s_axi_lite_aclk]
 connect_bd_net [get_bd_pins ps7/FCLK_CLK0] [get_bd_pins dma/m_axi_sg_aclk]
-connect_bd_net [get_bd_pins wifisdr/m_axis_aclk] [get_bd_pins dma/m_axi_s2mm_aclk]
+connect_bd_net [get_bd_pins ps7/FCLK_CLK0] [get_bd_pins dma/m_axi_s2mm_aclk]
 connect_bd_net [get_bd_pins rst_ps_100m/peripheral_aresetn] [get_bd_pins dma/axi_resetn]
 
 # Connect DMA S2MM Interrupt to PS Fabric Interrupt
@@ -150,11 +167,10 @@ connect_bd_intf_net [get_bd_intf_pins smc_gp/M01_AXI] [get_bd_intf_pins wifisdr/
 set smc_hp [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 smc_hp]
 set_property CONFIG.NUM_SI {2} $smc_hp
 set_property CONFIG.NUM_MI {1} $smc_hp
-set_property CONFIG.NUM_CLKS {2} $smc_hp
+set_property CONFIG.NUM_CLKS {1} $smc_hp
 
-# Clock 0: 100 MHz (PS & SG), Clock 1: 120 MHz (S2MM)
+# Single 100 MHz domain (PS FCLK_CLK0) for SG, S2MM and HP0
 connect_bd_net [get_bd_pins ps7/FCLK_CLK0] [get_bd_pins smc_hp/aclk]
-connect_bd_net [get_bd_pins wifisdr/m_axis_aclk] [get_bd_pins smc_hp/aclk1]
 connect_bd_net [get_bd_pins rst_ps_100m/peripheral_aresetn] [get_bd_pins smc_hp/aresetn]
 connect_bd_net [get_bd_pins ps7/FCLK_CLK0] [get_bd_pins ps7/S_AXI_HP0_ACLK]
 

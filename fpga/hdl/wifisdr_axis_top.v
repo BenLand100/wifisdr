@@ -21,11 +21,11 @@ module wifisdr_axis_top (
     output wire        stat_pll_locked,    // MMCM lock status
     output wire [31:0] stat_frame_count,   // Received frames count
     output wire [31:0] stat_current_seq,   // Latest sequence ID
-    output wire        stat_crc_mismatch,  // Integrity check indicator
+    output wire        stat_crc_mismatch,  // Sticky: lane desync / truncated frame / DMA overflow
     output wire        stat_frame_active,  // Frame in progress
 
     // AXI4-Stream Master Output (to AXI DMA S2MM)
-    output wire        m_axis_aclk,        // 120 MHz AXI-Stream clock
+    output wire        m_axis_aclk,        // 80 MHz AXI-Stream clock
     output wire        m_axis_aresetn,     // Active-low AXI reset
     output wire [31:0] m_axis_tdata,       // {Q[15:0], I[15:0]}
     output wire [3:0]  m_axis_tkeep,       // Byte qualifiers (all 1s)
@@ -36,23 +36,23 @@ module wifisdr_axis_top (
 
     // Clocking outputs
     wire clk_240m;
-    wire clk_120m;
+    wire clk_80m;
     wire clk_50m;
     wire mmcm_locked;
 
-    assign m_axis_aclk     = clk_120m;
+    assign m_axis_aclk     = clk_80m;
     assign m_axis_aresetn  = mmcm_locked & ~sys_rst;
     assign stat_pll_locked = mmcm_locked;
 
-    // Reset synchronizer for 120 MHz domain
-    reg r_rst_120_d1, r_rst_120;
-    always @(posedge clk_120m or posedge sys_rst or negedge mmcm_locked) begin
+    // Reset synchronizer for 80 MHz domain
+    reg r_rst_80_d1, r_rst_80;
+    always @(posedge clk_80m or posedge sys_rst or negedge mmcm_locked) begin
         if (sys_rst || !mmcm_locked) begin
-            r_rst_120_d1 <= 1'b1;
-            r_rst_120    <= 1'b1;
+            r_rst_80_d1 <= 1'b1;
+            r_rst_80    <= 1'b1;
         end else begin
-            r_rst_120_d1 <= 1'b0;
-            r_rst_120    <= r_rst_120_d1;
+            r_rst_80_d1 <= 1'b0;
+            r_rst_80    <= r_rst_80_d1;
         end
     end
 
@@ -63,53 +63,53 @@ module wifisdr_axis_top (
         .clk_in20m (clk_20m),
         .reset     (sys_rst),
         .clk_240m  (clk_240m),
-        .clk_120m  (clk_120m),
+        .clk_80m  (clk_80m),
         .clk_50m   (clk_50m),
         .locked    (mmcm_locked)
     );
 
     // -------------------------------------------------------------------------
-    // 2. Bus Deserializer & Sync Detection
+    // 2. Bus Deserializer (independent lane sync, 240 MHz -> 80 MHz)
     // -------------------------------------------------------------------------
-    wire [7:0] deser_l0_byte, deser_l1_byte;
-    wire       deser_l0_valid, deser_l1_valid;
-    wire       deser_l0_sync, deser_l1_sync;
+    wire [7:0] deser_i, deser_q;
+    wire       deser_valid, deser_sync, deser_lane_err;
 
     wifisdr_deserializer deser_inst (
-        .clk_240m    (clk_240m),
-        .clk_120m    (clk_120m),
-        .reset       (r_rst_120),
-        .lane0_pins  (lane0_data),
-        .lane1_pins  (lane1_data),
-        .lane0_byte  (deser_l0_byte),
-        .lane0_valid (deser_l0_valid),
-        .lane0_sync  (deser_l0_sync),
-        .lane1_byte  (deser_l1_byte),
-        .lane1_valid (deser_l1_valid),
-        .lane1_sync  (deser_l1_sync)
+        .clk_240m     (clk_240m),
+        .clk_80m      (clk_80m),
+        .reset        (r_rst_80),
+        .lane0_pins   (lane0_data),
+        .lane1_pins   (lane1_data),
+        .sample_i     (deser_i),
+        .sample_q     (deser_q),
+        .sample_valid (deser_valid),
+        .sample_sync  (deser_sync),
+        .lane_error   (deser_lane_err)
     );
 
     // -------------------------------------------------------------------------
-    // 3. Sample Depacker & CRC Checker
+    // 3. Frame Depacker
     // -------------------------------------------------------------------------
     wire [15:0] live_sample_i, live_sample_q;
     wire        live_sample_valid, live_sample_last;
+    wire        depack_err;
 
     wifisdr_depacker depacker_inst (
-        .clk_120m     (clk_120m),
-        .reset        (r_rst_120),
-        .lane0_byte   (deser_l0_byte),
-        .lane1_byte   (deser_l1_byte),
-        .lane0_valid  (deser_l0_valid),
-        .lane0_sync   (deser_l0_sync),
-        .sample_i     (live_sample_i),
-        .sample_q     (live_sample_q),
-        .sample_valid (live_sample_valid),
-        .sample_last  (live_sample_last),
-        .current_seq  (stat_current_seq),
-        .frame_count  (stat_frame_count),
-        .crc_mismatch (stat_crc_mismatch),
-        .frame_active (stat_frame_active)
+        .clk_80m       (clk_80m),
+        .reset         (r_rst_80),
+        .in_i          (deser_i),
+        .in_q          (deser_q),
+        .in_valid      (deser_valid),
+        .in_sync       (deser_sync),
+        .in_lane_error (deser_lane_err),
+        .sample_i      (live_sample_i),
+        .sample_q      (live_sample_q),
+        .sample_valid  (live_sample_valid),
+        .sample_last   (live_sample_last),
+        .current_seq   (stat_current_seq),
+        .frame_count   (stat_frame_count),
+        .crc_mismatch  (depack_err),
+        .frame_active  (stat_frame_active)
     );
 
     // -------------------------------------------------------------------------
@@ -119,8 +119,8 @@ module wifisdr_axis_top (
     wire        test_sample_valid, test_sample_last;
 
     wifisdr_test_pattern test_gen_inst (
-        .clk           (clk_120m),
-        .reset         (r_rst_120),
+        .clk           (clk_80m),
+        .reset         (r_rst_80),
         .enable        (cfg_test_mode_en),
         .mode          (cfg_test_mode_sel),
         .rate_div      (cfg_test_rate_div),
@@ -138,10 +138,25 @@ module wifisdr_axis_top (
     wire        mux_sample_valid = cfg_test_mode_en ? test_sample_valid : live_sample_valid;
     wire        mux_sample_last  = cfg_test_mode_en ? test_sample_last  : live_sample_last;
 
-    // Pack into standard SDR 32-bit format: {Q[15:0], I[15:0]}
-    assign m_axis_tdata  = {mux_sample_q, mux_sample_i};
-    assign m_axis_tkeep  = 4'b1111;
-    assign m_axis_tvalid = mux_sample_valid & m_axis_aresetn;
-    assign m_axis_tlast  = mux_sample_last;
+    // Pack into standard SDR 32-bit format: {Q[15:0], I[15:0]} and apply backpressure policy
+    wire out_overflow;
+    wire [31:0] out_drop_count;
+
+    wifisdr_axis_out axis_out_inst (
+        .clk           (clk_80m),
+        .resetn        (~r_rst_80),
+        .in_data       ({mux_sample_q, mux_sample_i}),
+        .in_valid      (mux_sample_valid),
+        .in_last       (mux_sample_last),
+        .m_axis_tdata  (m_axis_tdata),
+        .m_axis_tvalid (m_axis_tvalid),
+        .m_axis_tready (m_axis_tready),
+        .m_axis_tlast  (m_axis_tlast),
+        .drop_count    (out_drop_count),
+        .overflow_flag (out_overflow)
+    );
+
+    assign m_axis_tkeep      = 4'b1111;
+    assign stat_crc_mismatch = depack_err | out_overflow;
 
 endmodule

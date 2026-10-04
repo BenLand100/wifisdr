@@ -314,7 +314,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 11: End-to-End System Validation, Symmetrical Framing & Tuning
-* **Status**: In Progress (Physical Continuity 100% PASS; Gateware Clock/Sync Architecture Refactoring Required)
+* **Status**: In Progress (PL gateware refactor DONE & verified in sim + full Vivado build; on-hardware verification of live ESP32 -> DMA streaming PENDING)
 * **Pin Mapping Ground Truth (Soldered & Aligned in `microzed_wifisdr.xdc` & `docs/HARDWARE_WIRING.md`)**:
   - **Forwarded Clock**: ESP32 GPIO 41 -> MicroZed Pin `U18` (MRCC P-side, Bank 34). Status: `LOCKED`.
   - **Hardware Reset**: ESP32 `EN` -> MicroZed Pin `U13` (`esp_rst_n`). Status: `VERIFIED`.
@@ -341,20 +341,18 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   - MicroZed `/mnt/boot` partition mount fixed in `/etc/fstab` (mapped to real FAT32 `/dev/mmcblk0p1` so bitstreams persist to U-Boot).
   - ESP32 GPIOs 3..18 RTC contention resolved via `rtc_gpio_deinit()` and Drive 3 configuration in `link_gpio_init()`.
   - Continuity and 1:1 bit mapping across all 16 bits confirmed 100% PASS via `./scripts/test_bus_wiring.py` (0 shorts, 0 opens).
-* **Comprehensive Vivado Gateware Audit Findings (Blocking Issues)**:
-  1. **Timing Violation at 240 MHz (`WNS = -0.092 ns`)**:
-     - `wifisdr_cdc_fifo.v` calculates `wr_full` combinatorially from `rd_gray_sync2` with fanout to 544 slice registers, failing setup timing in the 4.167 ns clock period.
-  2. **Dual-Core Software Launch Skew vs Joint Preamble**:
-     - `wifisdr_deserializer.v` waits for `{Lane 1, Lane 0} == 16'hA55A` simultaneously. But ESP32 Core 0 and Core 1 launch via FreeRTOS C memory spin-locks, which have a 5-20 CPU cycle launch skew. The 4-sample (12-cycle) preambles do not reliably overlap, so the FPGA never detects frame start.
-  3. **AXI DMA Clock Dependency on External ESP32 Clock**:
-     - `dma/m_axi_s2mm_aclk` and `smc_hp/aclk1` are wired to `wifisdr/m_axis_aclk` (derived from ESP32 GPIO 41). If the ESP32 is reset, unprogrammed, or rebooting, the MMCM loses lock, freezing the S2MM AXI clock and SmartConnect, which hangs Linux DMA operations and causes kernel lockups.
-  4. **Unconnected Stream Backpressure (`m_axis_tready`)**:
-     - `wifisdr_axis_top.v` ignores `m_axis_tready`, violating AXI-Stream flow control.
-* **Next Steps for Fresh Context**:
-  1. **Decouple AXI DMA from ESP32 Clock**: Rewire `dma/m_axi_s2mm_aclk` and `smc_hp` to PS 100 MHz clock (`FCLK_CLK0`) in `create_bd.tcl`.
-  2. **Independent Lane Synchronization in PL**: Give Lane 0 (I) and Lane 1 (Q) independent preamble detectors and small elastic FIFOs so dual-core software launch jitter is absorbed without dropping frames or skewing I/Q.
-  3. **Use Xilinx `xpm_fifo_async`**: Replace hand-rolled CDC FIFO with standard Xilinx macro to close timing cleanly at 240 MHz and cross directly into the 100 MHz PS clock domain.
-  4. **Connect `m_axis_tready`**: Ensure proper flow control and overflow dropping in the PL pipeline.
+* **Gateware Refactor (Completed, see `docs/FPGA_AND_STREAMING_ARCHITECTURE.md`)**:
+  1. Timing violation fixed: hand-rolled 240->80 MHz Gray FIFO removed; 240/80 MHz are phase-locked 3:1 from one MMCM so lanes are captured directly (`wifisdr_lane_rx.v`). Also found/fixed: the "120 MHz" clock was really 80 MHz (renamed `clk_80m`).
+  2. Independent per-lane preamble sync + elastic FIFOs + I/Q re-pairing merger (`wifisdr_deserializer.v`, `wifisdr_sfifo.v`); absorbs launch skew, recovers from a lost lane.
+  3. DMA/SmartConnect/HP0 moved to PS `FCLK_CLK0` (100 MHz); single Xilinx `axis_data_fifo` async FIFO (`axis_cdc`) is the only crossing from the ESP32 clock domain. (Used the IP instead of hand-instantiated `xpm_fifo_async`; it wraps `xpm_fifo_axis`.)
+  4. `m_axis_tready` honoured by `wifisdr_axis_out.v`: AXIS-compliant, drops rest of frame on overflow and terminates packet with TLAST.
+* **Verification Done**:
+  - `scripts/run_sim.sh` (Vivado XSim, real MMCM): ALL TESTS PASS - skews 0/+5/-7/+20/+1/-2 cycles, 16,384 samples/frame 0 mismatches, lost-lane recovery, mid-frame backpressure + TLAST, AXI-Stream stability monitor.
+  - Full headless Vivado 2026.1 build (xc7z020clg400-1): WNS = +0.550 ns, WHS = +0.013 ns, bitstream + XSA generated.
+* **Remaining Step 11 Work**:
+  - Copy new `outputs/wifisdr.bit`/BOOT.BIN to the SD card (rebuild BOOT.BIN), boot, run `wifisdr-diag` (pattern modes) and then live ESP32 `wifisdr-capture --verify` to check CRC/seq and throughput toward 80 MSPS.
+  - Host DMA ring must tolerate short (TLAST-terminated) packets after PL overflow; expose drop counter in `wifisdr_ctrl_axi` (not yet mapped).
+  - Known: XDC `set_clock_groups` line 72 reports "No valid object" for `clk_fpga_0` at constraint-read time (timing still passes; async FIFO IP carries its own CDC constraints) - tidy up.
 
 ---
 

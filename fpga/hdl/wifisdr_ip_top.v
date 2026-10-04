@@ -37,9 +37,9 @@ module wifisdr_ip_top (
     output wire        s_axi_rvalid,
     input  wire        s_axi_rready,
 
-    // AXI4-Stream Master Interface (Clocked by recovered 120 MHz clk_120m)
-    (* X_INTERFACE_PARAMETER = "FREQ_HZ 120000000" *)
-    output wire        m_axis_aclk,        // 120 MHz stream clock output to AXI DMA
+    // AXI4-Stream Master Interface (Clocked by recovered 80 MHz clk_80m)
+    (* X_INTERFACE_PARAMETER = "FREQ_HZ 80000000" *)
+    output wire        m_axis_aclk,        // 80 MHz stream clock output to AXI DMA
     output wire        m_axis_aresetn,     // Active-low stream reset
     output wire [31:0] m_axis_tdata,       // Complex IQ {Q[15:0], I[15:0]}
     output wire [3:0]  m_axis_tkeep,       // Byte qualifiers (all 1s)
