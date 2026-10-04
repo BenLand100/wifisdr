@@ -78,21 +78,26 @@ Connect the ESP32-S3 development board to the MicroZed MBCC-BK0 breakout card on
 
 ## 4. Establishing Remote Connection over SSH
 
-### IP Address Discovery:
-By default, the Buildroot startup script requests a dynamic IP via DHCP. If no DHCP server is found within 5 seconds, it falls back to static IP **`192.168.1.100`**.
-
-Check your router DHCP leases, or ping the fallback IP:
+### IP Address Discovery & Target Verification:
+The MicroZed is configured with a persistent hardware MAC `00:0a:35:a0:f2:b8`.
+On bring-up, it acquires a DHCP address:
 ```bash
-ping 192.168.1.100
+# Verified target IP on local network:
+192.168.1.217
 ```
+*(Fallback static IP if DHCP is unavailable: `192.168.1.100`).*
 
 ### SSH Login:
 Connect via SSH using Dropbear:
 ```bash
-ssh root@192.168.1.100
+ssh root@192.168.1.217
 ```
 * **Default Username**: `root`
 * **Default Password**: `root`
+
+### Host Command Utilities:
+* [`scripts/esp_ctl.py`](file:///home/benland100/Desktop/wifisdr/scripts/esp_ctl.py): Interactive control over ESP32 USB-Serial-JTAG (`/dev/ttyACM0`).
+* [`scripts/zed_run.py`](file:///home/benland100/Desktop/wifisdr/scripts/zed_run.py): Automated serial execution over `/dev/ttyUSB0` with auto-login fallback.
 
 ---
 

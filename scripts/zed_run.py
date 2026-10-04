@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""
+WiFiSDR MicroZed Remote Execution Utility
+Runs commands on the MicroZed via serial (/dev/ttyUSB0) or SSH.
+"""
+
+import sys
+import time
+import argparse
+import serial
+import subprocess
+
+DEFAULT_PORT = "/dev/ttyUSB0"
+DEFAULT_BAUD = 115200
+
+def run_serial_cmd(cmd, port=DEFAULT_PORT, timeout=5.0):
+    s = serial.Serial(port, DEFAULT_BAUD, timeout=1.0)
+    try:
+        # Clear out any stale input or interrupt running program
+        s.write(b"\x03\n")
+        time.sleep(0.1)
+        buf = s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
+
+        # Check if we need to log in
+        if "login:" in buf or not ("# " in buf):
+            s.write(b"\n")
+            time.sleep(0.2)
+            buf += s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
+            if "login:" in buf:
+                s.write(b"root\n")
+                time.sleep(0.3)
+                buf += s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
+            if "Password:" in buf:
+                s.write(b"root\n")
+                time.sleep(0.3)
+                buf += s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
+
+        # Now send the actual command
+        s.reset_input_buffer()
+        marker = "__CMD_DONE__"
+        full_cmd = f"{cmd}; echo {marker} $?\n"
+        s.write(full_cmd.encode("utf-8"))
+
+        start = time.time()
+        output_lines = []
+        exit_code = 0
+        cmd_echoed = False
+
+        while time.time() - start < timeout:
+            line = s.readline().decode("utf-8", errors="replace")
+            if not line:
+                continue
+            line_str = line.rstrip("\r\n")
+            if not cmd_echoed and cmd in line_str:
+                cmd_echoed = True
+                continue
+            if marker in line_str:
+                parts = line_str.split(marker)
+                if len(parts) > 1 and parts[1].strip().isdigit():
+                    exit_code = int(parts[1].strip())
+                break
+            output_lines.append(line_str)
+
+        out_text = "\n".join(output_lines).strip()
+        if out_text:
+            print(out_text)
+        return exit_code
+    finally:
+        s.close()
+
+def main():
+    parser = argparse.ArgumentParser(description="WiFiSDR MicroZed Remote Execution")
+    parser.add_argument("-p", "--port", default=DEFAULT_PORT, help="Serial port (default: /dev/ttyUSB0)")
+    parser.add_argument("-t", "--timeout", type=float, default=10.0, help="Command timeout in seconds")
+    parser.add_argument("command", nargs="+", help="Command to run on MicroZed")
+
+    args = parser.parse_args()
+    cmd = " ".join(args.command)
+    code = run_serial_cmd(cmd, port=args.port, timeout=args.timeout)
+    sys.exit(code)
+
+if __name__ == "__main__":
+    main()

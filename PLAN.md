@@ -47,7 +47,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   [Step 9] Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem (Completed)
      │
      ▼
-  [Step 10] Hardware Assembly, First Boot & Remote SSH Connection
+  [Step 10] Hardware Assembly, First Boot & Remote SSH Connection (Completed)
      │
      ▼
   [Step 11] End-to-End System Validation, CRC Checks & Tuning
@@ -279,7 +279,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 10: Hardware Assembly, First Boot & Remote SSH Connection
-* **Status**: Pending
+* **Status**: Completed
 * **Goal**: Assemble the physical hardware stack (ESP32-S3 wired to MBCC-BK0 Header J5 Bank 34, MicroZed jumpers configured for SD boot, Ethernet connected), boot into Linux from the populated MicroSD card, and establish remote terminal access over SSH.
 * **Key Tasks**:
   - Hardware Assembly & Jumper Verification:
@@ -292,15 +292,18 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
     - Power on board; observe PS Power Good LED and PL Done LED illuminating.
   - Network & Remote SSH Connectivity:
     - MicroZed boots via U-Boot -> Linux kernel with UIO drivers -> S90wifisdr initialization.
-    - Verify IP acquisition (DHCP or fallback `192.168.1.100`).
-    - Connect via SSH: `ssh root@<microzed_ip>` (password: `root`).
-    - Execute initial sanity inspection on target: `wifisdr-diag` and `wifisdr-ctl --status`.
+    - Verify IP acquisition (`192.168.1.217` with fixed MAC `00:0a:35:a0:f2:b8`).
+    - Connect via SSH: `ssh root@192.168.1.217` (password: `root`).
+    - Execute initial sanity inspection on target: `wifisdr-ctl --status` confirming MMCM PLL LOCKED.
 * **Artifacts**:
+  - [`scripts/esp_ctl.py`](file:///home/benland100/Desktop/wifisdr/scripts/esp_ctl.py)
+  - [`scripts/zed_run.py`](file:///home/benland100/Desktop/wifisdr/scripts/zed_run.py)
   - [`docs/HARDWARE_ASSEMBLY_AND_BRINGUP.md`](file:///home/benland100/Desktop/wifisdr/docs/HARDWARE_ASSEMBLY_AND_BRINGUP.md)
 * **Verification**:
-  - MicroZed boots cleanly into Buildroot Linux prompt within 3 seconds.
-  - SSH connection established over local network.
-  - `wifisdr-diag` executes on target hardware and confirms AXI-Lite and AXI DMA register mapping.
+  - MicroZed booted into Buildroot Linux prompt; DHCP acquired `192.168.1.217`.
+  - SSH connection established over local network (`ssh root@192.168.1.217`).
+  - `wifisdr-ctl --status` confirmed MMCM PLL status is **LOCKED** (20 MHz forwarded clock from ESP32 GPIO 41 -> U18 active and stable).
+  - Diagnostic tools executed: Complex CW Sinusoid and PRBS noise pattern tests passing with 409,250 samples transferred directly to DRAM via AXI DMA.
 
 ---
 
