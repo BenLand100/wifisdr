@@ -19,6 +19,13 @@ The ESP32-S3 contains an undocumented hardware diagnostic/debug engine in its Wi
   * Bits `[31:20]`: Unused (padding)
 * **Raw Inflow Throughput**:
   At 80 MSPS with 4 bytes per pair, raw data pours into SRAM at **320 MB/s**.
+* **Undocumented Hardware Registers**:
+  * `DUMP_CTRL_REG` (`0x60033D5C`): Bit 31 enables capture run (`DUMP_CTRL_RUN`), bits 0..15 set ring length (16,384 pairs). Bit 16 enables 16 MSPS mode (`0x00010000`).
+  * `DUMP_WRITE_INDEX_REG` (`0x60033D60`): Read-only current write index within the active bank ring.
+  * `DUMP_CONFIG_REG` (`0x60033D90`): Dump config (`0x000C2040` for IQ).
+  * `DUMP_BANK_SELECT_REG` (`0x600C101C`): Bits 0..3 route the hardware dump engine to physical SRAM bank 0..3.
+  * SRAM Base: `0x3FCB0000` (Bank 0), `0x3FCC0000` (Bank 1), `0x3FCD0000` (Bank 2), `0x3FCE0000` (Bank 3). Each bank is 64 KiB (16,384 words).
+
 
 ---
 
@@ -34,13 +41,18 @@ The ESP32-S3 contains an undocumented hardware diagnostic/debug engine in its Wi
 
 ---
 
-## 3. Four-Bank Rotating SRAM Buffer
+## 3. Four-Bank Rotating SRAM Buffer & Alternating Lane Ping-Pong
 
 At 320 MB/s inflow, CPU cores cannot process samples in-place without collision. The acquisition architecture uses **four rotating 64 KiB SRAM buffers** (16,384 sample pairs per bank):
 
-* **Bank 0 & Bank 2**: Serviced by **Core 0**
-* **Bank 1 & Bank 3**: Serviced by **Core 1**
-* **Handshake**: The CPU cores switch the dump engine target pointer to the next bank before the current bank overflows, calculate exact sample boundaries, pack the data, and transmit the packet while the hardware engine writes to another bank.
+* **Bank 0 & Bank 2**: Serviced exclusively by **Core 0** (transmitted over **Lane 0** as Even sequence numbers).
+* **Bank 1 & Bank 3**: Serviced exclusively by **Core 1** (transmitted over **Lane 1** as Odd sequence numbers).
+* **Alternating Time-Slice (Ping-Pong)**:
+  * When Bank 0 fills, the ADC dump engine switches to Bank 1.
+  * Core 0 transmits Bank 0 on Lane 0 (~190 µs). Meanwhile, Bank 1 is filling up.
+  * When Bank 1 fills, Core 1 transmits Bank 1 on Lane 1.
+  * While Core 1 transmits on Lane 1, **Core 0 is idle** (~200 µs), giving it plenty of slack to service UART commands, poll status, and prepare Bank 2 without stalling.
+  * This ping-pong cadence provides continuous gapless acquisition with **50% CPU duty cycle** per core.
 
 ---
 
@@ -50,13 +62,18 @@ Standard memory-mapped GPIO access (`GPIO.out_w1ts`, `GPIO.out_w1tc`) takes mult
 
 * **Dedicated GPIO Instructions**:
   The Xtensa instruction `wur.gpio_out` (Write User Register: GPIO_OUT) writes a register directly to the CPU's dedicated GPIO output lines in a single processor cycle.
-* **16-bit Parallel Bus**:
+* **16-bit Parallel Bus (Two Alternating 8-bit Lanes)**:
   * **Core 0** drives 8 pins (Lane 0): GPIO `4, 5, 6, 7, 15, 16, 17, 18`
   * **Core 1** drives 8 pins (Lane 1): GPIO `3, 46, 9, 10, 11, 12, 13, 14`
 * **SIMD Bit Packing (16 Pairs into 40 Bytes)**:
-  * 320 MB/s unpacked data exceeds the 240 MB/s maximum capacity of the two 8-bit GPIO lanes running at 1 byte / 2 cycles.
-  * An optimized assembly routine uses Xtensa 128-bit SIMD instructions to pack 16 IQ pairs (16 × 20 bits = 320 bits = 40 bytes) into 40 bytes, dropping the required payload bandwidth to **200 MB/s**.
-  * Structure: 32 bytes contain the lower 16 bits of each pair; 8 bytes contain the packed upper 4 bits.
+  * Unpacked 32-bit format (10-bit I, 10-bit Q) at 80 MSPS is 320 MB/s.
+  * An optimized assembly routine uses Xtensa LX7 128-bit PIE (SIMD) vector instructions (`ee.vld.128`) and hardware zero-overhead loops (`wsr.lcount`) to pack 16 IQ pairs into 40 bytes (32 bytes low-order 16 bits + 8 bytes high nibbles).
+  * Payload bandwidth is reduced to **200 MB/s**.
+* **120 MHz Byte Rate & Cadence**:
+  * 40 bytes are emitted in **91 CPU cycles** per lane ($2 \times 240\text{ MHz} \times 40 / 91 \approx 211\text{ MB/s}$).
+  * Every byte is held for **2 CPU cycles** ($240\text{ MHz} / 2 = 120\text{ MHz}$).
+  * The ~11 MB/s positive margin over the 200 MB/s payload absorbs markers, headers, trailers, and bank transitions.
+
 
 ---
 

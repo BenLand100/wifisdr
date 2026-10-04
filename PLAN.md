@@ -313,46 +313,22 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
-### Step 11: End-to-End System Validation, Symmetrical Framing & Tuning
-* **Status**: In Progress (PL gateware refactor DONE & verified in sim + full Vivado build; on-hardware verification of live ESP32 -> DMA streaming PENDING)
-* **Pin Mapping Ground Truth (Soldered & Aligned in `microzed_wifisdr.xdc` & `docs/HARDWARE_WIRING.md`)**:
-  - **Forwarded Clock**: ESP32 GPIO 41 -> MicroZed Pin `U18` (MRCC P-side, Bank 34). Status: `LOCKED`.
-  - **Hardware Reset**: ESP32 `EN` -> MicroZed Pin `U13` (`esp_rst_n`). Status: `VERIFIED`.
-  - **Lane 0 (In-phase, Core 0)**:
-    - Bit 0: GPIO 4  -> `T11` (0x0001) [PASS - 100% Verified]
-    - Bit 1: GPIO 5  -> `T10` (0x0002) [PASS - 100% Verified]
-    - Bit 2: GPIO 6  -> `T12` (0x0004) [PASS - 100% Verified]
-    - Bit 3: GPIO 7  -> `U12` (0x0008) [PASS - 100% Verified]
-    - Bit 4: GPIO 15 -> `V12` (0x0010) [PASS - 100% Verified]
-    - Bit 5: GPIO 16 -> `W13` (0x0020) [PASS - 100% Verified]
-    - Bit 6: GPIO 17 -> `T14` (0x0040) [PASS - 100% Verified]
-    - Bit 7: GPIO 18 -> `T15` (0x0080) [PASS - 100% Verified]
-  - **Lane 1 (Quadrature, Core 1)**:
-    - Bit 0: GPIO 3  -> `P14` (0x0100) [PASS - 100% Verified]
-    - Bit 1: GPIO 46 -> `R14` (0x0200) [PASS - 100% Verified]
-    - Bit 2: GPIO 9  -> `Y16` (0x0400) [PASS - 100% Verified]
-    - Bit 3: GPIO 10 -> `Y17` (0x0800) [PASS - 100% Verified]
-    - Bit 4: GPIO 11 -> `W14` (0x1000) [PASS - 100% Verified]
-    - Bit 5: GPIO 12 -> `Y14` (0x2000) [PASS - 100% Verified]
-    - Bit 6: GPIO 13 -> `V15` (0x4000) [PASS - 100% Verified]
-    - Bit 7: GPIO 14 -> `W15` (0x8000) [PASS - 100% Verified]
-* **Verified State & Hardware Fixes Completed**:
-  - `microzed_wifisdr.xdc` and `docs/HARDWARE_WIRING.md` lines 25-48 match 1:1.
-  - MicroZed `/mnt/boot` partition mount fixed in `/etc/fstab` (mapped to real FAT32 `/dev/mmcblk0p1` so bitstreams persist to U-Boot).
-  - ESP32 GPIOs 3..18 RTC contention resolved via `rtc_gpio_deinit()` and Drive 3 configuration in `link_gpio_init()`.
-  - Continuity and 1:1 bit mapping across all 16 bits confirmed 100% PASS via `./scripts/test_bus_wiring.py` (0 shorts, 0 opens).
-* **Gateware Refactor (Completed, see `docs/FPGA_AND_STREAMING_ARCHITECTURE.md`)**:
-  1. Timing violation fixed: hand-rolled 240->80 MHz Gray FIFO removed; 240/80 MHz are phase-locked 3:1 from one MMCM so lanes are captured directly (`wifisdr_lane_rx.v`). Also found/fixed: the "120 MHz" clock was really 80 MHz (renamed `clk_80m`).
-  2. Independent per-lane preamble sync + elastic FIFOs + I/Q re-pairing merger (`wifisdr_deserializer.v`, `wifisdr_sfifo.v`); absorbs launch skew, recovers from a lost lane.
-  3. DMA/SmartConnect/HP0 moved to PS `FCLK_CLK0` (100 MHz); single Xilinx `axis_data_fifo` async FIFO (`axis_cdc`) is the only crossing from the ESP32 clock domain. (Used the IP instead of hand-instantiated `xpm_fifo_async`; it wraps `xpm_fifo_axis`.)
-  4. `m_axis_tready` honoured by `wifisdr_axis_out.v`: AXIS-compliant, drops rest of frame on overflow and terminates packet with TLAST.
-* **Verification Done**:
-  - `scripts/run_sim.sh` (Vivado XSim, real MMCM): ALL TESTS PASS - skews 0/+5/-7/+20/+1/-2 cycles, 16,384 samples/frame 0 mismatches, lost-lane recovery, mid-frame backpressure + TLAST, AXI-Stream stability monitor.
-  - Full headless Vivado 2026.1 build (xc7z020clg400-1): WNS = +0.550 ns, WHS = +0.013 ns, bitstream + XSA generated.
-* **Remaining Step 11 Work**:
-  - Copy new `outputs/wifisdr.bit`/BOOT.BIN to the SD card (rebuild BOOT.BIN), boot, run `wifisdr-diag` (pattern modes) and then live ESP32 `wifisdr-capture --verify` to check CRC/seq and throughput toward 80 MSPS.
-  - Host DMA ring must tolerate short (TLAST-terminated) packets after PL overflow; expose drop counter in `wifisdr_ctrl_axi` (not yet mapped).
-  - Known: XDC `set_clock_groups` line 72 reports "No valid object" for `clk_fpga_0` at constraint-read time (timing still passes; async FIFO IP carries its own CDC constraints) - tidy up.
+### Step 11: Transition to True eSpDR SIMD Ping-Pong Architecture & Validation
+* **Status**: In Progress (Step 11.1 / 11.2 starting)
+* **Architectural Pivot Rationale**:
+  - The previous "Option A" symmetrical bus (Lane 0 = I, Lane 1 = Q, 3 cycles/byte = 80 MSPS) forced both cores to stream simultaneously, leaving 0% bus headroom for inter-frame CPU housekeeping and bank switching.
+  - To achieve continuous gapless streaming at 80 MSPS, we adopt the original **eSpDR alternating ping-pong architecture**:
+    1. **Alternating Channels**: Core 0 (Lane 0) owns Banks 0 & 2 (Even units); Core 1 (Lane 1) owns Banks 1 & 3 (Odd units). Each core is active only 50% of the time, providing ~200 µs of idle slack between transmissions.
+    2. **128-Bit SIMD Packing**: 16 IQ pairs packed into 40 bytes (200 MB/s payload) using Xtensa LX7 PIE vector instructions (`ee.vld.128`) and hardware zero-overhead loops (`wsr.lcount`).
+    3. **120 MHz Byte Rate**: 40 bytes transmitted in 91 cycles per lane (~211 MB/s throughput, providing ~11 MB/s positive headroom over the 200 MB/s payload).
+    4. **PL Unpack & Reorder**: FPGA PL receives alternating lanes via `link_lane`, unpacks 40-byte groups via `link_unpack`, and reorders Even/Odd units via `reorder.v` into a continuous AXI4-Stream.
+* **Substep Roadmap**:
+  - **Step 11.1**: Update technical documentation in `docs/` (`docs/ESP32S3_RADIO_SDR.md`, `docs/FPGA_AND_STREAMING_ARCHITECTURE.md`).
+  - **Step 11.2**: Port eSpDR 128-bit SIMD kernel (`transmit.S`), protocol (`link.h`), and alternating bank engine (`capture.c`) into `esp32/main/`. Compile and verify clean build.
+  - **Step 11.3**: Port eSpDR FPGA receiver (`link_lane.v`, `link_unpack.v`, `reorder.v`) adapted to MicroZed Bank 34 pinout and AXI4-Stream master, verifying via simulation (`tb_wifisdr_pipeline.v`).
+  - **Step 11.4**: Synthesize and implement bitstream using headless Vivado scripts (`build_bitstream.tcl`), update BOOT.BIN on MicroZed SD card.
+  - **Step 11.5**: Hardware verification: validate continuous 80 MSPS streaming and 0-drop data integrity with `wifisdr-capture` and `rtl_tcp_server`.
+
 
 ---
 

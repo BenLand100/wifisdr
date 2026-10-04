@@ -1,6 +1,7 @@
 #include "capture.h"
 #include "radio.h"
 #include "link.h"
+
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -11,14 +12,18 @@
 #include "soc/system_reg.h"
 #include "soc/syscon_reg.h"
 #include "soc/soc.h"
+#include "soc/systimer_reg.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "driver/gpio.h"
 
-/* External assembly kernels defined in transmit.S */
-extern void transmit_lane0(const tx_descriptor_t *desc);
-extern void transmit_lane1(const tx_descriptor_t *desc);
+#define RING_MASK         (LINK_RING_PAIRS - 1u)
+#define SENTINEL          0xA5C33C5Au
+#define START_GUARD       512u
+#define END_GUARD         1024u
+#define NOT_FOUND         0xFFFFFFFFu
+#define MAX_BANK_AGE_PAIRS (LINK_RING_PAIRS - 128u)
 
-/* ESP32-S3 UART0 Registers for runtime command polling */
+/* UART0 Registers for runtime command polling */
 #define UART0_FIFO_REG       0x60000000U
 #define UART0_STATUS_REG     0x6000001CU
 #define UART_RXFIFO_CNT_MASK 0x000000FFU
@@ -29,61 +34,145 @@ static volatile capture_mode_t s_capture_mode = CAPTURE_MODE_FRAMED_RAMP;
 static volatile uint16_t s_static_pin_val = 0;
 static volatile uint32_t s_global_seq = 0;
 
-static void apply_static_gpio_levels(uint16_t val)
-{
-    s_static_pin_val = val;
-    link_gpio_set_mode(false);
-    link_gpio_write_all(val);
-}
-
-/* 4 rotating 64 KiB capture buffers allocated in internal SRAM */
-static uint8_t s_capture_banks[4][64 * 1024] __attribute__((aligned(16)));
-
-static const uint32_t s_bank_addrs[4] = {
-    (uint32_t)s_capture_banks[0],
-    (uint32_t)s_capture_banks[1],
-    (uint32_t)s_capture_banks[2],
-    (uint32_t)s_capture_banks[3]
-};
-
-/* Dual-Core Barrier & Launch Synchronization (2-Phase Rendezvous) */
-static volatile uint32_t s_arrive_core0  = 0;
-static volatile uint32_t s_arrive_core1  = 0;
-static volatile uint32_t s_release_frame = 0;
-
 /* Out-of-band retune coordination flags */
 static volatile bool s_retune_pending = false;
 static volatile uint32_t s_pending_freq_hz = 0;
 static volatile uint8_t  s_pending_gain = 0;
 static volatile bool s_gain_pending = false;
 
-static inline void write_gpio_out(uint32_t val)
-{
-    uint32_t mask = 0xFF;
-    __asm__ __volatile__("ee.wr_mask_gpio_out %0, %1" :: "r"(val), "r"(mask));
+/* Shared Ring State for Dual-Core Alternating Ping-Pong */
+typedef struct {
+    volatile uint32_t core1_ready;
+    volatile uint32_t started;
+    volatile uint32_t stopped;
+    volatile uint32_t core1_done;
+    volatile uint32_t stop_requested;
+
+    /* Per-bank handoff state */
+    volatile uint32_t busy[CAPTURE_BANKS];
+    volatile uint32_t valid[CAPTURE_BANKS];
+    volatile uint32_t start[CAPTURE_BANKS];
+    volatile uint32_t start_probe[CAPTURE_BANKS];
+    volatile uint32_t end_probe[CAPTURE_BANKS];
+    volatile uint32_t epoch[CAPTURE_BANKS];
+
+    uint32_t max_bank_age;
+    uint32_t switch_settle;
+
+    tx_descriptor_t tx[2] __attribute__((aligned(16)));
+} capture_ring_t;
+
+static capture_ring_t s_ring;
+
+/* Safe BSS capture buffers that never trample ROM data at 0x3FCED710 */
+static uint32_t s_capture_banks[CAPTURE_BANKS][LINK_RING_PAIRS] __attribute__((aligned(16)));
+
+static inline uint32_t *bank_ptr(unsigned b) {
+    return &s_capture_banks[b][0];
 }
 
-static void sync_launch_core0(uint32_t frame)
-{
-    s_arrive_core0 = frame;
-    while (s_arrive_core1 != frame) {
-        if (!s_streaming_active) return;
+static inline void memory_barrier(void) {
+    __asm__ volatile("memw" ::: "memory");
+}
+
+static inline uint32_t cpu_cycles(void) {
+    uint32_t cycles;
+    __asm__ volatile("rsr.ccount %0" : "=a"(cycles));
+    return cycles;
+}
+
+static inline void wait_cycles(uint32_t cycles) {
+    uint32_t start = cpu_cycles();
+    while (cpu_cycles() - start < cycles) {}
+}
+
+static inline uint32_t timer_tick(void) {
+    REG_SET_BIT(SYSTIMER_UNIT0_OP_REG, SYSTIMER_TIMER_UNIT0_UPDATE);
+    while (!(REG_READ(SYSTIMER_UNIT0_OP_REG) & SYSTIMER_TIMER_UNIT0_VALUE_VALID)) {}
+    return REG_READ(SYSTIMER_UNIT0_VALUE_LO_REG);
+}
+
+static void fill_sentinels(unsigned b, unsigned at, unsigned count) {
+    uint32_t *p = bank_ptr(b);
+    for (unsigned i = 0; i < count; i++) {
+        p[(at + i) & RING_MASK] = SENTINEL;
     }
-    s_release_frame = frame;
+    memory_barrier();
 }
 
-static void sync_launch_core1(uint32_t frame)
-{
-    s_arrive_core1 = frame;
-    while (s_release_frame != frame) {
-        if (!s_streaming_active) return;
+static void stop_writer(void) {
+    REG_WRITE(DUMP_CTRL_REG, DUMP_CTRL_CIRCULAR);
+    memory_barrier();
+    REG_WRITE(DUMP_BANK_SELECT_REG, REG_READ(DUMP_BANK_SELECT_REG) & ~15u);
+}
+
+static unsigned find_first_written(unsigned b, unsigned probe) {
+    const uint32_t *p = bank_ptr(b);
+    if (p[(probe + START_GUARD - 1) & RING_MASK] == SENTINEL) return START_GUARD;
+    unsigned lo = 0, hi = START_GUARD - 1;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (p[(probe + mid) & RING_MASK] == SENTINEL) lo = mid + 1;
+        else hi = mid;
     }
+    return lo;
 }
 
-static void send_response(const char *msg)
-{
+static unsigned find_end(unsigned b, unsigned write_index, unsigned guard) {
+    const uint32_t *p = bank_ptr(b);
+    unsigned origin = s_ring.end_probe[b];
+    unsigned offset = (write_index - origin) & RING_MASK;
+    if (offset >= guard || p[(origin + guard - 1) & RING_MASK] != SENTINEL) return NOT_FOUND;
+    unsigned lo = offset, hi = guard - 1;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (p[(origin + mid) & RING_MASK] == SENTINEL) hi = mid;
+        else lo = mid + 1;
+    }
+    return (origin + lo) & RING_MASK;
+}
+
+static void prepare_descriptor(unsigned lane, unsigned b, unsigned first, unsigned count, unsigned sequence) {
+    tx_descriptor_t *tx = &s_ring.tx[lane];
+    uint32_t *p = bank_ptr(b);
+    unsigned head = (-first) & 15;
+    if (head > count) head = count;
+    unsigned tail = (count - head) & 15;
+    unsigned bulk = count - head - tail;
+    unsigned head_at = first & ~15u;
+    unsigned tail_at = (first + count - tail) & RING_MASK;
+
+    if (head) {
+        for (unsigned i = 0; i < head; i++) p[head_at + i] = p[first + i];
+        for (unsigned i = head; i < 16; i++) p[head_at + i] = 0;
+    }
+    if (tail) {
+        for (unsigned i = tail; i < 16; i++) p[tail_at + i] = 0;
+    }
+
+    unsigned bulk_at = (first + head) & RING_MASK;
+    unsigned before_wrap = LINK_RING_PAIRS - bulk_at;
+    if (before_wrap > bulk) before_wrap = bulk;
+
+    tx->reserved[0] = 0;
+    tx->reserved[1] = 0;
+    tx->sequence = sequence;
+    tx->layout = first | (count << 14) | (b << 28) | ((uint32_t)LINK_VERSION << 30);
+    tx->fragment[0].address = (uint32_t)(p + head_at);
+    tx->fragment[0].groups = head ? 1 : 0;
+    tx->fragment[1].address = (uint32_t)(p + bulk_at);
+    tx->fragment[1].groups = before_wrap / 16;
+    tx->fragment[2].address = (uint32_t)p;
+    tx->fragment[2].groups = (bulk - before_wrap) / 16;
+    tx->fragment[3].address = (uint32_t)(p + tail_at);
+    tx->fragment[3].groups = tail ? 1 : 0;
+    memory_barrier();
+}
+
+/* UART Response & Command Handlers */
+static void send_response(const char *msg) {
     printf("%s", msg);
-
+    fflush(stdout);
     const char *p = msg;
     while (*p) {
         while (((REG_READ(UART0_STATUS_REG) >> 16) & 0xFF) >= 120) {}
@@ -91,8 +180,13 @@ static void send_response(const char *msg)
     }
 }
 
-static void handle_char(char ch)
-{
+static void apply_static_gpio_levels(uint16_t val) {
+    s_static_pin_val = val;
+    link_gpio_set_mode(false);
+    link_gpio_write_all(val);
+}
+
+static void handle_char(char ch) {
     static char cmd_buf[32];
     static size_t cmd_idx = 0;
 
@@ -108,6 +202,7 @@ static void handle_char(char ch)
                 send_response("OK: START\n");
             } else if (strcmp(cmd_buf, "STOP") == 0) {
                 s_streaming_active = false;
+                s_ring.stop_requested = 1;
                 link_gpio_set_mode(false);
                 link_gpio_write_all(s_static_pin_val);
                 send_response("OK: STOP\n");
@@ -154,15 +249,13 @@ static void handle_char(char ch)
     }
 }
 
-static void poll_uart_commands(void)
-{
+static void poll_uart_commands(void) {
     while (usb_serial_jtag_ll_rxfifo_data_available()) {
         uint8_t ch = 0;
         if (usb_serial_jtag_ll_read_rxfifo(&ch, 1) > 0) {
             handle_char((char)ch);
         }
     }
-
     uint32_t status = REG_READ(UART0_STATUS_REG);
     uint32_t rx_cnt = status & UART_RXFIFO_CNT_MASK;
     while (rx_cnt-- > 0) {
@@ -171,18 +264,13 @@ static void poll_uart_commands(void)
     }
 }
 
-void capture_init(void)
-{
-    /* Initialize monotonic ramp buffers for Option A:
-     *   Bank 0 (Lane 0 / In-phase):    k & 0xFF
-     *   Bank 1 (Lane 1 / Quadrature):  (k >> 8) & 0xFF
-     * Together, {Bank 1, Bank 0} = k (16-bit monotonic ramp from 0 to 16,383)
-     */
-    for (uint32_t k = 0; k < SAMPLES_PER_FRAME; ++k) {
-        s_capture_banks[0][k] = (uint8_t)(k & 0xFFu);
-        s_capture_banks[1][k] = (uint8_t)((k >> 8) & 0xFFu);
-        s_capture_banks[2][k] = (uint8_t)(k & 0xFFu);
-        s_capture_banks[3][k] = (uint8_t)((k >> 8) & 0xFFu);
+void capture_init(void) {
+    memset((void *)&s_ring, 0, sizeof(s_ring));
+    s_ring.max_bank_age = MAX_BANK_AGE_PAIRS / 5u; // 80 MSPS default
+    s_ring.switch_settle = 48u;
+
+    for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
+        fill_sentinels(b, 0, LINK_RING_PAIRS);
     }
 
     s_streaming_active = false;
@@ -191,48 +279,141 @@ void capture_init(void)
     link_gpio_set_mode(false);
     link_gpio_write_all(0);
     s_global_seq = 0;
-    s_arrive_core0 = 0;
-    s_arrive_core1 = 0;
-    s_release_frame = 0;
     s_retune_pending = false;
     s_gain_pending = false;
 }
 
-void capture_set_mode(capture_mode_t mode)
-{
+void capture_set_mode(capture_mode_t mode) {
     s_capture_mode = mode;
     s_streaming_active = (mode != CAPTURE_MODE_STANDBY);
 }
 
-capture_mode_t capture_get_mode(void)
-{
+capture_mode_t capture_get_mode(void) {
     return s_capture_mode;
 }
 
-void capture_set_pins(uint16_t pin_val)
-{
+void capture_set_pins(uint16_t pin_val) {
     s_static_pin_val = pin_val;
 }
 
-void capture_start(void)
-{
+void capture_start(void) {
     s_streaming_active = true;
 }
 
-void capture_stop(void)
-{
+void capture_stop(void) {
     s_streaming_active = false;
+    s_ring.stop_requested = 1;
 }
 
 /*
- * Core 0 Execution Loop (Lane 0 / In-phase)
+ * Alternating Ping-Pong Lane Execution Engine
  */
-void capture_core0_run(void)
-{
-    tx_descriptor_t desc;
-    uint32_t frame_idx = 1;
-    uint8_t walk_step = 0;
+static void run_alternating_lane(unsigned lane, void (*transmit)(tx_descriptor_t *)) {
+    unsigned b = lane; // Lane 0 starts at Bank 0; Lane 1 starts at Bank 1
 
+    for (unsigned unit = 0; s_streaming_active; unit++, b ^= 2) {
+        unsigned sequence = unit * 2 + lane;
+        unsigned next = (b + 1) & 3;
+
+        if (lane == 0) {
+            poll_uart_commands();
+            if (s_retune_pending) {
+                radio_set_frequency(s_pending_freq_hz);
+                s_retune_pending = false;
+            }
+            if (s_gain_pending) {
+                radio_set_gain(s_pending_gain);
+                s_gain_pending = false;
+            }
+            if (!s_streaming_active) break;
+        }
+
+        if (s_capture_mode == CAPTURE_MODE_FRAMED_RAMP) {
+            /* Synthetic 16-pair SIMD monotonic ramp */
+            uint32_t *p = bank_ptr(b);
+            uint32_t base_k = sequence * 16384u;
+            for (uint32_t k = 0; k < 16384u; k++) {
+                uint32_t val = (base_k + k) & 0x3FFu; // 10-bit count
+                uint32_t i_samp = val;
+                uint32_t q_samp = (val ^ 0x200u) & 0x3FFu;
+                p[k] = (q_samp << 10) | i_samp;
+            }
+
+            prepare_descriptor(lane, b, 0, 16384u, sequence);
+
+            /* Alternating wait: Core 0 waits for Core 1, Core 1 waits for Core 0 */
+            while (!s_ring.valid[b] && s_streaming_active) {
+                if (lane == 0) poll_uart_commands();
+            }
+            if (!s_streaming_active) break;
+            s_ring.valid[b] = 0;
+
+            /* Cycle-exact SIMD transmission */
+            transmit(&s_ring.tx[lane]);
+
+            s_global_seq = sequence;
+            s_ring.valid[next] = 1;
+            memory_barrier();
+
+            if (lane == 0 && (unit % 2500) == 0) {
+                printf("[WiFiSDR] Streamed %lu alternating units (seq=%u)\n", (unsigned long)unit * 2, sequence);
+            }
+            continue;
+        }
+
+        /* Live Radio Mode */
+        while (!s_ring.valid[b] && s_streaming_active) {
+            if (lane == 0) poll_uart_commands();
+        }
+        if (!s_streaming_active) break;
+        s_ring.valid[b] = 0;
+
+        /* 1. Prepare sentinels in next bank */
+        unsigned probe = (s_ring.start[b] + LINK_THRESHOLD_PAIRS) & RING_MASK;
+        unsigned end_probe = (probe + LINK_THRESHOLD_PAIRS) & RING_MASK;
+        fill_sentinels(next, probe, START_GUARD);
+        fill_sentinels(next, end_probe, END_GUARD);
+        s_ring.start_probe[next] = probe;
+        s_ring.end_probe[next] = end_probe;
+
+        /* 2. Wait for hardware dump threshold */
+        unsigned write_index;
+        do {
+            write_index = REG_READ(DUMP_WRITE_INDEX_REG) & RING_MASK;
+            if (!s_streaming_active) break;
+        } while (((write_index - s_ring.start[b]) & RING_MASK) < LINK_THRESHOLD_PAIRS);
+        if (!s_streaming_active) break;
+
+        /* 3. Switch writer to next bank */
+        REG_WRITE(DUMP_BANK_SELECT_REG, (REG_READ(DUMP_BANK_SELECT_REG) & ~15u) | (1u << next));
+        memory_barrier();
+
+        /* 4. Settle & find end of unit */
+        wait_cycles(s_ring.switch_settle);
+        unsigned end = find_end(b, write_index, sequence ? END_GUARD : (LINK_RING_PAIRS - LINK_THRESHOLD_PAIRS));
+        if (end == NOT_FOUND) end = (write_index + 16) & RING_MASK;
+
+        unsigned probe_at = sequence ? s_ring.start_probe[b] : 0;
+        unsigned skip = find_first_written(b, probe_at);
+        unsigned first = (probe_at + skip) & RING_MASK;
+        unsigned count = (end - first) & RING_MASK;
+        if (count < LINK_MIN_PAIRS || count > LINK_MAX_PAIRS) count = LINK_THRESHOLD_PAIRS;
+
+        s_ring.start[next] = end;
+        memory_barrier();
+        s_ring.valid[next] = 1;
+
+        /* 5. Prepare descriptor and stream */
+        prepare_descriptor(lane, b, first, count, sequence);
+        transmit(&s_ring.tx[lane]);
+
+        s_global_seq = sequence;
+        memory_barrier();
+    }
+}
+
+/* Core 0 Task Run */
+void capture_core0_run(void) {
     while (1) {
         poll_uart_commands();
 
@@ -246,7 +427,6 @@ void capture_core0_run(void)
         }
 
         if (!s_streaming_active) {
-            /* Standby: maintain static pin value */
             link_gpio_write_all(s_static_pin_val);
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
@@ -254,111 +434,68 @@ void capture_core0_run(void)
 
         switch (s_capture_mode) {
             case CAPTURE_MODE_WALK_PINS: {
-                uint16_t val;
-                if (walk_step < 16) {
-                    val = (1u << walk_step);
-                } else if (walk_step == 16) {
-                    val = 0xFFFFu; // All 16 pins HIGH
-                } else {
-                    val = 0x0000u; // All 16 pins LOW
-                }
+                static uint8_t walk_step = 0;
+                uint16_t val = (walk_step < 16) ? (1u << walk_step) : ((walk_step == 16) ? 0xFFFFu : 0x0000u);
                 s_static_pin_val = val;
-                write_gpio_out(val & 0xFFu);
+                link_gpio_write_all(val);
                 walk_step = (walk_step + 1) % 18;
                 vTaskDelay(pdMS_TO_TICKS(100));
-                break;
-            }
-
-            case CAPTURE_MODE_RAW_COUNTER: {
-                /* High-speed monotonic counter */
-                uint32_t cnt = 0;
-                while (s_streaming_active && s_capture_mode == CAPTURE_MODE_RAW_COUNTER) {
-                    write_gpio_out(cnt & 0xFFu);
-                    cnt++;
-                    if ((cnt & 0x3FFF) == 0) {
-                        poll_uart_commands();
-                    }
-                }
                 break;
             }
 
             case CAPTURE_MODE_FRAMED_RAMP:
             case CAPTURE_MODE_LIVE_RADIO:
             default: {
-                /* Prepare Descriptor for Core 0 (Bank 0 / I samples) */
-                desc.bank_addr = s_bank_addrs[0];
-                desc.sample_count = SAMPLES_PER_FRAME;
-
-                /* Dual-core rendezvous barrier */
-                sync_launch_core0(frame_idx);
-                if (!s_streaming_active) continue;
-
-                /* Cycle-exact streaming of In-phase samples */
-                transmit_lane0(&desc);
-
-                s_global_seq++;
-                frame_idx++;
-
-                if ((frame_idx % 5000) == 0) {
-                    printf("[WiFiSDR] %lu frames streamed\n", (unsigned long)frame_idx);
+                link_gpio_set_mode(true);
+                for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
+                    fill_sentinels(b, 0, LINK_RING_PAIRS);
                 }
+                s_ring.start[0] = 0;
+                s_ring.end_probe[0] = LINK_THRESHOLD_PAIRS;
+                s_ring.valid[0] = 1;
+                s_ring.valid[1] = 0;
+
+                if (s_capture_mode == CAPTURE_MODE_LIVE_RADIO) {
+                    REG_WRITE(DUMP_CONFIG_REG, DUMP_CONFIG_IQ);
+                    REG_WRITE(DUMP_BANK_SELECT_REG, 1u); // Route to Bank 0
+                    REG_WRITE(DUMP_CTRL_REG, DUMP_CTRL_CIRCULAR | DUMP_CTRL_RUN);
+                }
+
+                s_ring.started = 1;
+                run_alternating_lane(0, transmit_lane0);
+
+                if (s_capture_mode == CAPTURE_MODE_LIVE_RADIO) {
+                    stop_writer();
+                }
+                link_gpio_set_mode(false);
                 break;
             }
         }
     }
 }
 
-/*
- * Core 1 Execution Loop (Lane 1 / Quadrature)
- */
-void capture_core1_run(void)
-{
-    tx_descriptor_t desc;
-    uint32_t frame_idx = 1;
-
+/* Core 1 Task Run */
+void capture_core1_run(void) {
     while (1) {
-        while (s_retune_pending && s_streaming_active) {
-            // spin while Core 0 retunes RF PLL
-        }
-
         if (!s_streaming_active) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
 
         switch (s_capture_mode) {
-            case CAPTURE_MODE_WALK_PINS: {
-                link_gpio_write_lane1((s_static_pin_val >> 8) & 0xFFu);
+            case CAPTURE_MODE_WALK_PINS:
                 vTaskDelay(pdMS_TO_TICKS(10));
                 break;
-            }
-
-            case CAPTURE_MODE_RAW_COUNTER: {
-                uint32_t cnt = 0;
-                while (s_streaming_active && s_capture_mode == CAPTURE_MODE_RAW_COUNTER) {
-                    write_gpio_out((cnt >> 8) & 0xFFu);
-                    cnt++;
-                }
-                break;
-            }
 
             case CAPTURE_MODE_FRAMED_RAMP:
             case CAPTURE_MODE_LIVE_RADIO:
-            default: {
-                /* Prepare Descriptor for Core 1 (Bank 1 / Q samples) */
-                desc.bank_addr = s_bank_addrs[1];
-                desc.sample_count = SAMPLES_PER_FRAME;
-
-                /* Dual-core rendezvous barrier */
-                sync_launch_core1(frame_idx);
-                if (!s_streaming_active) continue;
-
-                /* Cycle-exact streaming of Quadrature samples */
-                transmit_lane1(&desc);
-
-                frame_idx++;
+            default:
+                while (!s_ring.started && s_streaming_active) {
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                }
+                if (!s_streaming_active) break;
+                run_alternating_lane(1, transmit_lane1);
                 break;
-            }
         }
     }
 }

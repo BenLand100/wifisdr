@@ -4,7 +4,8 @@ idf_component_register(
         "radio.c"
         "capture.c"
         "clock_out.c"
-        "transmit.S"
+        "transmit_lane0.S"
+        "transmit_lane1.S"
     INCLUDE_DIRS
         "."
     REQUIRES

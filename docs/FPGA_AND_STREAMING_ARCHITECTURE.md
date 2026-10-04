@@ -8,55 +8,50 @@ This document records the architectural details of the FPGA Programmable Logic (
 
 ```
   ESP32-S3 Forwarded Clock (GPIO 41, 20 MHz) ─► IBUFG (U18, MRCC) ─► MMCME2_ADV (VCO 1200 MHz)
-      ├─► 240.000 MHz  CLK_240M : pin sampler / lane receivers (wifisdr_lane_rx)
-      ├─►  80.000 MHz  CLK_80M  : lane FIFOs, merger, depacker, test pattern, AXIS out stage
-      └─►  50.000 MHz  CLK_50M  : spare
+      ├─► 240.000 MHz  CLK_240M : pin sampler / input timing
+      ├─► 120.000 MHz  CLK_120M : lane decoders (link_lane), unpackers (link_unpack), reorder
+      └─►  50.000 MHz  CLK_50M  : auxiliary / control
 
   Zynq PS FCLK_CLK0 (100 MHz) : AXI-Lite, AXI DMA (SG + S2MM), SmartConnect, HP0
 ```
 
 * **Reference Input**: 20.000 MHz from ESP32-S3 GPIO 41 on MRCC pin `U18` (Bank 34).
-* **MMCM**: `CLKFBOUT_MULT_F = 60`, `CLKOUT0 = /5 = 240 MHz`, `CLKOUT1 = /15 = 80 MHz`, `CLKOUT2 = /24 = 50 MHz`.
-  **Naming note**: the "120 MHz" clock referred to in older revisions/docs has always been 80 MHz in hardware
-  (1200/15). RTL names were corrected to `clk_80m`. 80 MHz x 1 sample/clk = exactly the 80 MSPS sample rate.
-* **Reset**: asynchronous-assert / synchronous-release reset in the 80 MHz domain, held until MMCM `LOCKED`.
-* `set_clock_groups -asynchronous` separates only {PS `clk_fpga_0`} from {`clk_20m` and its MMCM outputs}.
-  240 MHz <-> 80 MHz stay in one group and are timed normally (they are phase-locked 3:1).
-
-### AXI DMA clocking (fixed in Step 11)
-Previously `m_axi_s2mm_aclk` and `smc_hp/aclk1` were wired to the ESP32-derived 80 MHz clock. If the ESP32 was
-reset/unprogrammed the MMCM lost lock, the S2MM clock stopped, and DMA/HP0 transactions hung (kernel lockups).
-Now the **entire DMA + SmartConnect + HP0 path runs on `FCLK_CLK0` (100 MHz)**. The only crossing from the
-ESP32 clock domain is one Xilinx `axis_data_fifo` (IS_ACLK_ASYNC=1, depth 4096 x 32 b) instance `axis_cdc`
-in `create_bd.tcl`, 80 MHz (write) -> 100 MHz (read). 100 MHz x 4 B = 400 MB/s >= 320 MB/s payload (80 MSPS x 4 B).
+* **MMCM**: `CLKFBOUT_MULT_F = 60`, `CLKOUT0 = /5 = 240 MHz`, `CLKOUT1 = /10 = 120 MHz`, `CLKOUT2 = /24 = 50 MHz`.
+* **Reset**: Synchronous active-low reset tied to MMCM `LOCKED`.
+* **Asynchronous CDC Boundary**:
+  The entire acquisition pipeline runs on the recovered 120 MHz ESP32-locked clock. Crossing into the PS 100 MHz domain is handled by a standard Xilinx `axis_data_fifo` (IS_ACLK_ASYNC=1, depth 4096 x 32 b) instance `axis_cdc` before the AXI DMA S2MM engine.
 
 ---
 
-## 2. Bus Deserializer & Lane Synchronization
+## 2. eSpDR Link Protocol & Reorder Pipeline
 
-### Bus format (per lane, each byte held 3 cycles of 240 MHz = 80 MSPS)
-`PREAMBLE x4 | 16,384 sample bytes | TRAILER x4 | idle(0x00)`; Lane 0 (I): preamble `0x5A`, trailer `0xAA`;
-Lane 1 (Q): preamble `0xA5`, trailer `0x55`. Verified against `esp32/main/transmit.S`.
+### Alternating Lane Cadence (Ping-Pong)
+The ESP32 transmits units alternating between Lane 0 and Lane 1:
+* **Lane 0 (Core 0)**: Units with Even sequence numbers (from Banks 0 and 2).
+* **Lane 1 (Core 1)**: Units with Odd sequence numbers (from Banks 1 and 3).
+* Each unit on the wire consists of:
+  * **Marker**: `0xFF` held for 240 cycles (1 µs), then `0x00`.
+  * **Header**: 8 bytes (32-bit sequence word, 32-bit layout word).
+  * **Payload**: 40-byte groups (each group carries 16 IQ pairs; 32 bytes low 16 bits + 8 bytes high nibbles). Emitted in 91 cycles per group (120 MHz byte rate).
+  * **Trailer**: 8 bytes (32-bit running checksum, 32-bit end marker `0xA5FAA96D`).
 
-### Launch skew
-ESP32 Core 0 and Core 1 launch their kernels 5-20+ cycles apart, so the preambles never overlap. The old joint
-`{Q,I} == 0xA55A` detector could never fire. Current design:
+### FPGA Pipeline Stages
+1. **`link_lane` (x2)**:
+   * Detects the marker's falling edge to lock frame alignment.
+   * Tracks the fixed 91-cycle kernel schedule, sampling each byte in the center of its 2-cycle hold time.
+   * Validates header structure (version, unit length, sequence parity matching lane).
+   * Verifies the 32-bit additive checksum and end marker.
+2. **`link_unpack` (x2)**:
+   * Collects 40-byte groups and reconstructs 16 individual 20-bit `{Q[9:0], I[9:0]}` sample pairs.
+   * Drops padding pairs in partial head/tail groups according to layout word.
+3. **`reorder`**:
+   * Contains dual unit FIFOs for Lane 0 and Lane 1.
+   * Reads sequence words and outputs units strictly in chronological sequence (0, 1, 2, 3...).
+   * If a unit was dropped or corrupt, marks the exact sample gap.
+4. **`wifisdr_axis_top`**:
+   * Sign-extends 10-bit I and Q to 16-bit `{Q[15:0], I[15:0]}` (32-bit word).
+   * Generates standard AXI4-Stream (`tdata`, `tvalid`, `tready`, `tlast`).
 
-1. `wifisdr_lane_rx` (x2, 240 MHz): each lane has its **own** preamble detector (run of >= 9 and <= 13 cycles
-   of its preamble byte, then the first different cycle is cycle 0 of sample 0; longer runs mean sample 0 equals
-   the preamble byte, so that frame is skipped rather than mis-aligned). The sample is taken in the **centre**
-   (cycle 1 of 3) of each 3-cycle window. Output `{byte, sync, valid}` is held for 3 cycles per sample.
-2. **240 -> 80 MHz needs no CDC FIFO**: both clocks come from the same MMCM (3:1, phase locked), the output
-   register is stable for 3 cycles, so the 80 MHz edge captures every sample exactly once. This removed the old
-   Gray-code FIFO (and its `WNS = -0.092 ns` full-flag path).
-3. `wifisdr_sfifo` (x2, 32 deep, 80 MHz): per-lane elastic buffers absorb the inter-core skew.
-4. Merger (`wifisdr_deserializer`): pops I and Q together only when both have data and agree on the
-   frame-start flag. Mismatch handling:
-   * one lane has a sync-flagged entry, other doesn't -> the stale entry is discarded until both are at a frame start;
-   * one lane empty for 32 consecutive cycles -> the orphan data is discarded (lane missed its preamble);
-   * FIFO overflow -> unlock until next frame start.
-   Each of these raises `lane_error` which sets the sticky `stat_crc_mismatch` status bit.
-   Skew tolerance is limited by lane FIFO depth/timeout (tested: lane 1 early by 7, late by 20 cycles).
 
 ### Sample Depacker
 `wifisdr_depacker` sign-extends the 8-bit I/Q to 16 bit, counts 16,384 samples/frame, asserts `tlast` on the
