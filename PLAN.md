@@ -302,8 +302,10 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 * **Verification**:
   - MicroZed booted into Buildroot Linux prompt; DHCP acquired `192.168.1.217`.
   - SSH connection established over local network (`ssh root@192.168.1.217`).
-  - `wifisdr-ctl --status` confirmed MMCM PLL status is **LOCKED** (20 MHz forwarded clock from ESP32 GPIO 41 -> U18 active and stable).
+  - `wifisdr-ctl --status` confirmed MMCM PLL status is **LOCKED** when clock wire is firmly seated.
+  - Forwarded 20 MHz clock drive strength tuned on ESP32 (`FUN_DRV = 3u`, ~40 mA) to sharpen slew rate against breadboard jumper capacitance.
   - Diagnostic tools executed: Complex CW Sinusoid and PRBS noise pattern tests passing with 409,250 samples transferred directly to DRAM via AXI DMA.
+  - Root-cause analysis of Monotonic Ramp failure completed: identified missing `m_axis_tready` flow control in synthetic test pattern HDL (dropping samples during SG descriptor chaining / DRAM refresh) and software header-skipping mismatch in `wifisdr_diag.c`.
 
 ---
 

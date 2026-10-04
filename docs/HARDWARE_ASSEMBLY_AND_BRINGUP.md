@@ -119,4 +119,35 @@ wifisdr-ctl --esp-reset
 wifisdr-capture --count 50 --verify
 ```
 
-When all tests report `HEALTHY`, the hardware assembly and OS bringup are complete and verified!
+---
+
+## 6. Forwarded Clock (20 MHz) Signal Integrity & Drive Tuning
+
+* **Signal Characterization**:
+  * Forwarded master clock source: ESP32-S3 I2S0 MCLK generator (XTAL 40 MHz / 2 = 20.000 MHz).
+  * Output Pad: GPIO 41 routed to MicroZed Bank 34 MRCC pin `U18` via MBCC-BK0 Header J5 Pin 33.
+  * Default ESP-IDF Drive Strength (`Drive 1`, ~10 mA): On unsoldered breadboard jumper wires (high stray capacitance and probe loading), the 20 MHz square wave can be filtered into a triangle/sinusoidal waveform.
+  * **Tuned Output Configuration** (`esp32/main/clock_out.c`):
+    * Configured IO MUX register `PERIPHS_IO_MUX_GPIO0_U + (4 * 41)` with maximum drive strength (`3u << FUN_DRV_S`, ~40 mA output buffer).
+    * Provides rapid edge slew rates (< 2.5 ns) to reliably trigger the Zynq-7000 `IBUFG` input threshold even under jumper wire capacitance.
+* **Hardware Wiring & Grounding**:
+  * Because breadboard and loose jumper wires are susceptible to intermittent pin disconnects, the clock wire (`GPIO 41` to `U18`) and signal ground return must maintain solid physical seating.
+  * When probing with an oscilloscope, a 10x high-impedance probe with a short ground clip directly at the MBCC header is required to avoid probe capacitance loading the clock line or disturbing the MMCM PLL lock.
+
+---
+
+## 7. Diagnostic Suite: Monotonic Ramp Failure Root-Cause Analysis
+
+In Step 10 diagnostics, `wifisdr-diag` reported `Monotonic Ramp Test: [FAIL]` (50 violations in 50 frames) while CW Sinusoid and PRBS tests passed. Investigation revealed three complementary root causes:
+
+1. **Missing `TREADY` Flow Control in HDL (`wifisdr_test_pattern.v`)**:
+   * The synthetic test generator does not observe `m_axis_tready`.
+   * When the AXI DMA engine completes a descriptor and switches to the next Scatter-Gather BD, or when Zynq DDR3 memory controller performs periodic auto-refresh (every 7.8 µs), `m_axis_tready` deasserts.
+   * Because `wifisdr_test_pattern` generated samples unconditionally at 120 MHz (`rate_div = 0`), samples produced while `tready = 0` were dropped at the AXI-Stream boundary, causing jump discontinuities in the received sample stream.
+2. **Software Diagnostic vs. HDL Frame Format Mismatch (`wifisdr_diag.c`)**:
+   * `wifisdr_diag.c` was authored against the software mock implementation in `dma_ring.c`, which simulated a 4-byte header (`buf + 4`), a 4-byte trailer (`len - 8`), and a 12-bit sawtooth counter (`diff_i != -4095 && diff_i != 0`).
+   * The physical FPGA streaming pipeline emits **raw 32-bit IQ sample pairs** without headers or trailers, and implements a full **16-bit monotonic counter** (`r_counter_i <= r_counter_i + 1'b1`).
+   * Skipping 4 bytes in physical mode misaligned sample boundaries, causing false monotonicity errors.
+3. **Data Rate Throttling**:
+   * Running synthetic ramp mode at `rate_div = 0` attempts an unthrottled 120 MSPS (480 MB/s), exceeding sustained unbuffered DMA bandwidth. Throttling via `rate_div` or hooking `tready` to the counter generator ensures lossless transfer.
+

@@ -36,29 +36,29 @@ static const uint16_t s_lane1_signals[8] = {
 
 static void setup_dedicated_gpios(void)
 {
-    /* Configure Lane 0 pins (Core 0 dedicated GPIOs) */
+    /* Configure Lane 0 pins (Core 0 dedicated GPIOs) with maximum drive strength (Drive 3) */
     for (int i = 0; i < 8; ++i) {
         uint8_t pin = s_lane0_gpios[i];
         if (pin < 32) {
-            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (1u << FUN_DRV_S));
+            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (3u << FUN_DRV_S));
             REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG + (4 * pin), s_lane0_signals[i] | GPIO_FUNC0_OEN_SEL);
             REG_WRITE(GPIO_ENABLE_W1TS_REG, 1u << pin);
         } else {
-            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (1u << FUN_DRV_S));
+            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (3u << FUN_DRV_S));
             REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG + (4 * pin), s_lane0_signals[i] | GPIO_FUNC0_OEN_SEL);
             REG_WRITE(GPIO_ENABLE1_W1TS_REG, 1u << (pin - 32));
         }
     }
 
-    /* Configure Lane 1 pins (Core 1 dedicated GPIOs) */
+    /* Configure Lane 1 pins (Core 1 dedicated GPIOs) with maximum drive strength (Drive 3) */
     for (int i = 0; i < 8; ++i) {
         uint8_t pin = s_lane1_gpios[i];
         if (pin < 32) {
-            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (1u << FUN_DRV_S));
+            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (3u << FUN_DRV_S));
             REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG + (4 * pin), s_lane1_signals[i] | GPIO_FUNC0_OEN_SEL);
             REG_WRITE(GPIO_ENABLE_W1TS_REG, 1u << pin);
         } else {
-            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (1u << FUN_DRV_S));
+            REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * pin), (PIN_FUNC_GPIO << MCU_SEL_S) | (3u << FUN_DRV_S));
             REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG + (4 * pin), s_lane1_signals[i] | GPIO_FUNC0_OEN_SEL);
             REG_WRITE(GPIO_ENABLE1_W1TS_REG, 1u << (pin - 32));
         }

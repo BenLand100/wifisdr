@@ -41,8 +41,8 @@ void clock_out_init(void)
      * Route I2S0 MCLK to GPIO 41 via GPIO Matrix:
      *   GPIO 41 is in register range > 31 (uses GPIO_OUT1 / FUNC41)
      */
-    /* Set IO MUX function to GPIO */
-    REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * 41), (PIN_FUNC_GPIO << MCU_SEL_S) | (1u << FUN_DRV_S));
+    /* Set IO MUX function to GPIO with maximum drive strength (Drive 3, ~40mA) */
+    REG_WRITE(PERIPHS_IO_MUX_GPIO0_U + (4 * 41), (PIN_FUNC_GPIO << MCU_SEL_S) | (3u << FUN_DRV_S));
 
     /* Route I2S0_MCLK_OUT_IDX to GPIO 41 */
     REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG + (4 * 41), I2S0_MCLK_OUT_IDX | GPIO_FUNC0_OEN_SEL);
