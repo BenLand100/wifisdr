@@ -138,6 +138,14 @@ else
     exit 1
 fi
 
+# Check u-boot.img (Second stage bootloader)
+UBOOT_IMG=""
+if [ -f "${BUILDROOT_OUT}/u-boot.img" ]; then
+    UBOOT_IMG="${BUILDROOT_OUT}/u-boot.img"
+elif [ -f "${BUILD_DIR}/buildroot/output/images/u-boot.img" ]; then
+    UBOOT_IMG="${BUILD_DIR}/buildroot/output/images/u-boot.img"
+fi
+
 # Locate Host Tools
 TOOLS_DIR=""
 if [ -d "${BUILDROOT_OUT}/bin" ] && [ -f "${BUILDROOT_OUT}/bin/wifisdr-ctl" ]; then
@@ -158,18 +166,33 @@ if [ -n "${BOOT_BIN}" ] && [ -f "${BOOT_BIN}" ]; then
     cp -v "${BOOT_BIN}" "${BOOT_MOUNT}/BOOT.BIN"
 fi
 
+if [ -n "${UBOOT_IMG}" ] && [ -f "${UBOOT_IMG}" ]; then
+    echo "  - Copying u-boot.img ($(du -h "${UBOOT_IMG}" | cut -f1))..."
+    cp -v "${UBOOT_IMG}" "${BOOT_MOUNT}/u-boot.img"
+fi
+
 echo "  - Copying uImage ($(du -h "${KERNEL_IMG}" | cut -f1))..."
 cp -v "${KERNEL_IMG}" "${BOOT_MOUNT}/uImage"
 
 if [ -n "${DTB_IMG}" ] && [ -f "${DTB_IMG}" ]; then
-    echo "  - Copying devicetree.dtb ($(du -h "${DTB_IMG}" | cut -f1))..."
+    echo "  - Copying devicetree.dtb & system.dtb ($(du -h "${DTB_IMG}" | cut -f1))..."
     cp -v "${DTB_IMG}" "${BOOT_MOUNT}/devicetree.dtb"
+    cp -v "${DTB_IMG}" "${BOOT_MOUNT}/system.dtb"
+fi
+
+# Copy FPGA bitstream
+BIT_IMG="${OUTPUT_DIR}/wifisdr.bit"
+if [ -f "${BIT_IMG}" ]; then
+    echo "  - Copying wifisdr.bit ($(du -h "${BIT_IMG}" | cut -f1))..."
+    cp -v "${BIT_IMG}" "${BOOT_MOUNT}/wifisdr.bit"
 fi
 
 echo "  - Creating uEnv.txt boot configuration..."
 cat > "${BOOT_MOUNT}/uEnv.txt" << 'EOF'
 bootargs=console=ttyPS0,115200 root=/dev/mmcblk0p2 rw rootwait uio_pdrv_genirq.of_id=generic-uio
-uenvcmd=echo [WiFiSDR] Loading MicroZed Linux Kernel...; fatload mmc 0 0x3000000 uImage; fatload mmc 0 0x2A00000 devicetree.dtb; bootm 0x3000000 - 0x2A00000
+bitstream_image=wifisdr.bit
+loadbit_addr=0x2000000
+uenvcmd=if fatload mmc 0 ${loadbit_addr} ${bitstream_image}; then echo [WiFiSDR] Programming PL FPGA...; fpga loadb 0 ${loadbit_addr} ${filesize}; fi; echo [WiFiSDR] Loading MicroZed Linux Kernel...; fatload mmc 0 0x3000000 uImage; fatload mmc 0 0x2A00000 devicetree.dtb; bootm 0x3000000 - 0x2A00000
 EOF
 
 # 4. Populate Partition 2 (ext4 RootFS)
