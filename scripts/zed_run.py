@@ -14,14 +14,22 @@ DEFAULT_PORT = "/dev/ttyUSB0"
 DEFAULT_BAUD = 115200
 DEFAULT_IP = "192.168.1.217"
 
+import shutil
+
 def run_ssh_cmd(cmd, ip=DEFAULT_IP, timeout=10.0):
     try:
-        res = subprocess.run([
-            "sshpass", "-p", "root", "ssh", "-F", "/dev/null",
+        ssh_bin = ["sshpass", "-p", "root", "ssh"] if shutil.which("sshpass") else ["ssh"]
+        res = subprocess.run(ssh_bin + [
+            "-F", "/dev/null",
+            "-o", "IgnoreUnknown=WarnWeakCrypto",
+            "-o", "WarnWeakCrypto=no",
             "-o", "StrictHostKeyChecking=no",
             "-o", "ConnectTimeout=2",
             f"root@{ip}", cmd
         ], capture_output=True, text=True, timeout=timeout)
+        if res.returncode == 255:
+            # Connection failed / unreachable / timed out; fall back to serial
+            return None
         if res.stdout:
             print(res.stdout, end="")
         if res.stderr:

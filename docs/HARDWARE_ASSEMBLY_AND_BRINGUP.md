@@ -90,14 +90,19 @@ On bring-up, it acquires a DHCP address:
 ### SSH Login:
 Connect via SSH using Dropbear:
 ```bash
-ssh root@192.168.1.217
+# Direct SSH (disabling weak crypto warnings on modern OpenSSH 10+):
+ssh -o IgnoreUnknown=WarnWeakCrypto -o WarnWeakCrypto=no root@192.168.1.217
+
+# Or use the convenience helper script:
+./scripts/zed_ssh.sh
 ```
 * **Default Username**: `root`
 * **Default Password**: `root`
 
 ### Host Command Utilities:
 * [`scripts/esp_ctl.py`](file:///home/benland100/Desktop/wifisdr/scripts/esp_ctl.py): Interactive control over ESP32 USB-Serial-JTAG (`/dev/ttyACM0`).
-* [`scripts/zed_run.py`](file:///home/benland100/Desktop/wifisdr/scripts/zed_run.py): Automated serial execution over `/dev/ttyUSB0` with auto-login fallback.
+* [`scripts/zed_run.py`](file:///home/benland100/Desktop/wifisdr/scripts/zed_run.py): Automated remote execution over SSH (with `-o WarnWeakCrypto=no`) and serial (`/dev/ttyUSB0`) fallback.
+* [`scripts/zed_ssh.sh`](file:///home/benland100/Desktop/wifisdr/scripts/zed_ssh.sh): Interactive SSH connection helper with automatic credential passing and `WarnWeakCrypto=no`.
 
 ---
 

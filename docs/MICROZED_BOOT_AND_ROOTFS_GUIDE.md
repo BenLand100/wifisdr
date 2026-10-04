@@ -186,7 +186,7 @@ If populating manually:
 4. Insert into MicroZed, connect an Ethernet cable to your router/PC, and power on the board.
 5. Access via SSH:
    ```bash
-   ssh root@<microzed_ip>
+   ssh -o IgnoreUnknown=WarnWeakCrypto -o WarnWeakCrypto=no root@<microzed_ip>
    wifisdr-diag
    ```
 
