@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "radio.c"
+        "capture.c"
+        "clock_out.c"
+        "transmit.S"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        soc
+        esp_hw_support
+        hal
+        esp_timer
+        esp_rom
+        freertos
+)

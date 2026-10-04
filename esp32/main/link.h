@@ -1,10 +1,12 @@
 #ifndef WIFISDR_LINK_H
 #define WIFISDR_LINK_H
 
+#ifndef __ASSEMBLER__
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
+#endif
 #endif
 
 /*
@@ -51,6 +53,7 @@ extern "C" {
 #define LAYOUT_VERSION_MASK   0xC0000000u
 #define LAYOUT_VERSION_SHIFT  30u
 
+#ifndef __ASSEMBLER__
 static inline uint32_t link_encode_layout(uint32_t first, uint32_t count, uint32_t bank) {
     return ((first & 0x3FFFu) << LAYOUT_FIRST_SHIFT) |
            ((count & 0x3FFFu) << LAYOUT_COUNT_SHIFT) |
@@ -60,6 +63,7 @@ static inline uint32_t link_encode_layout(uint32_t first, uint32_t count, uint32
 
 #ifdef __cplusplus
 }
+#endif
 #endif
 
 #endif /* WIFISDR_LINK_H */

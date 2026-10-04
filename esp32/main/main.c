@@ -11,8 +11,7 @@
 #include "soc/io_mux_reg.h"
 #include "soc/system_reg.h"
 
-#define REG_WRITE(addr, val)   (*(volatile uint32_t *)(addr) = (uint32_t)(val))
-#define REG_READ(addr)        (*(volatile uint32_t *)(addr))
+#include "soc/soc.h"
 
 extern void clock_out_init(void);
 
@@ -66,28 +65,59 @@ static void setup_dedicated_gpios(void)
     }
 }
 
-/* Core 1 Entry Point */
-void __attribute__((section(".core1_text"))) core1_start(void)
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_task_wdt.h"
+
+/* Core 1 Task */
+static void core1_task(void *pvParameters)
 {
-    /* Core 1 executes its high-speed capture transmit loop */
+    printf("[WiFiSDR] Core 1 capture task started\n");
     capture_core1_run();
+    vTaskDelete(NULL);
 }
 
-/* Core 0 Main Entry Point */
-void __attribute__((section(".core0_start"))) core0_start(void)
+/* Application Main Entry Point (Core 0) */
+void app_main(void)
 {
+#if CONFIG_ESP_TASK_WDT_EN
+    /* Deinitialize task watchdog if enabled to allow 100% CPU utilization on both cores */
+    esp_task_wdt_deinit();
+#endif
+
+    printf("\n========================================\n");
+    printf(" WiFiSDR ESP32-S3 Dual-Core Firmware\n");
+    printf("========================================\n");
+
     /* 1. Initialize dedicated GPIO routing */
     setup_dedicated_gpios();
+    printf("[WiFiSDR] Dedicated GPIOs initialized\n");
 
     /* 2. Initialize continuous 20 MHz forwarded clock on GPIO 41 */
     clock_out_init();
+    printf("[WiFiSDR] Forwarded clock (20 MHz) on GPIO 41 initialized\n");
 
     /* 3. Initialize Wi-Fi baseband radio & PLL */
     radio_init();
+    printf("[WiFiSDR] Baseband radio initialized\n");
 
     /* 4. Initialize capture buffers (enters STANDBY / OFF state) */
     capture_init();
+    printf("[WiFiSDR] Capture buffers initialized (STANDBY mode)\n");
 
-    /* 5. Run Core 0 streaming loop (listens on UART for START command) */
+    /* 5. Start Core 1 capture task pinned to Core 1 */
+    xTaskCreatePinnedToCore(
+        core1_task,
+        "core1_tx",
+        8192,
+        NULL,
+        configMAX_PRIORITIES - 1,
+        NULL,
+        1
+    );
+
+    /* 6. Run Core 0 streaming loop (listens on UART / console for START command) */
+    printf("[WiFiSDR] Core 0 ready. Waiting for START command...\n");
     capture_core0_run();
 }

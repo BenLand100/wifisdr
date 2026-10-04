@@ -16,7 +16,7 @@
 
     .global transmit_lane0
     .type   transmit_lane0, @function
-    .section .tx_lane0, "ax"
+    .section .iram1.tx_lane0, "ax"
 
 /*
  * void transmit_lane0(const tx_descriptor_t *desc);
@@ -142,7 +142,7 @@ transmit_lane0:
  */
     .global transmit_lane1
     .type   transmit_lane1, @function
-    .section .tx_lane1, "ax"
+    .section .iram1.tx_lane1, "ax"
 
 transmit_lane1:
     entry   a1, 32

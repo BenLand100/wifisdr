@@ -79,17 +79,34 @@ else
 fi
 
 # 5. Execute Flash Programming
-${SUDO_CMD} "${ESPTOOL_BIN}" \
-    --chip esp32s3 \
-    --port "${TARGET_PORT}" \
-    --baud "${BAUD_RATE}" \
-    --before default_reset \
-    --after hard_reset \
-    write_flash \
-    --flash_mode dio \
-    --flash_freq 80m \
-    --flash_size detect \
-    0x0 "${BIN_PATH}"
+BUILD_DIR="${REPO_ROOT}/esp32/build"
+if [[ -f "${BUILD_DIR}/bootloader/bootloader.bin" && -f "${BUILD_DIR}/partition_table/partition-table.bin" ]]; then
+    ${SUDO_CMD} "${ESPTOOL_BIN}" \
+        --chip esp32s3 \
+        --port "${TARGET_PORT}" \
+        --baud "${BAUD_RATE}" \
+        --before default_reset \
+        --after hard_reset \
+        write_flash \
+        --flash_mode dio \
+        --flash_freq 80m \
+        --flash_size detect \
+        0x0 "${BUILD_DIR}/bootloader/bootloader.bin" \
+        0x8000 "${BUILD_DIR}/partition_table/partition-table.bin" \
+        0x10000 "${BIN_PATH}"
+else
+    ${SUDO_CMD} "${ESPTOOL_BIN}" \
+        --chip esp32s3 \
+        --port "${TARGET_PORT}" \
+        --baud "${BAUD_RATE}" \
+        --before default_reset \
+        --after hard_reset \
+        write_flash \
+        --flash_mode dio \
+        --flash_freq 80m \
+        --flash_size detect \
+        0x10000 "${BIN_PATH}"
+fi
 
 echo "=============================================================================="
 echo "[+] ESP32-S3 Firmware Flash Complete!"

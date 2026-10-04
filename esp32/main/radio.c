@@ -5,10 +5,7 @@
 #include "soc/syscon_reg.h"
 #include "soc/system_reg.h"
 
-#define REG_WRITE(addr, val)   (*(volatile uint32_t *)(addr) = (uint32_t)(val))
-#define REG_READ(addr)        (*(volatile uint32_t *)(addr))
-#define REG_SET_BIT(addr, bit) (*(volatile uint32_t *)(addr) |= (uint32_t)(bit))
-#define REG_CLR_BIT(addr, bit) (*(volatile uint32_t *)(addr) &= ~(uint32_t)(bit))
+#include "soc/soc.h"
 
 static radio_status_t s_radio_status = {
     .freq_hz = RADIO_DEFAULT_LO_HZ,

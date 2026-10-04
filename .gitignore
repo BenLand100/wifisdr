@@ -37,6 +37,7 @@ vivado*.jou
 *.gen/
 
 # ESP-IDF
+sdkconfig
 sdkconfig.old
 dependencies.lock
 managed_components/

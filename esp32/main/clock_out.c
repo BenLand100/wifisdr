@@ -7,10 +7,7 @@
 #include "soc/i2s_reg.h"
 #include "soc/system_reg.h"
 
-#define REG_WRITE(addr, val)   (*(volatile uint32_t *)(addr) = (uint32_t)(val))
-#define REG_READ(addr)        (*(volatile uint32_t *)(addr))
-#define REG_SET_BIT(addr, bit) (*(volatile uint32_t *)(addr) |= (uint32_t)(bit))
-#define REG_CLR_BIT(addr, bit) (*(volatile uint32_t *)(addr) &= ~(uint32_t)(bit))
+#include "soc/soc.h"
 
 /*
  * Initialize continuous 20.000 MHz forwarded master clock on GPIO 41.
@@ -25,24 +22,20 @@ void clock_out_init(void)
     REG_CLR_BIT(SYSTEM_PERIP_RST_EN0_REG, SYSTEM_I2S0_RST);
 
     /* Disable Tx clock temporarily for configuration */
-    REG_CLR_BIT(I2S_TX_CLK_CONF_REG(0), I2S_TX_CLK_EN);
+    REG_CLR_BIT(I2S_TX_CLKM_CONF_REG(0), I2S_CLK_EN | I2S_TX_CLK_ACTIVE);
 
     /*
-     * Select PLL_240M as clock source:
-     *   TX_CLK_SEL: 2 = PLL_240M
-     *   TX_CLKM_DIV_NUM = 12 (240 MHz / 12 = 20.000 MHz)
-     *   TX_CLKM_DIV_X   = 0
-     *   TX_CLKM_DIV_Y   = 0
-     *   TX_CLKM_DIV_Z   = 0
-     *   TX_CLK_ACTIVE   = 1
+     * Select XTAL (40 MHz) divided by 2 = 20.000 MHz master clock:
+     *   I2S_CLK_EN = 1
+     *   I2S_TX_CLK_ACTIVE = 1
+     *   I2S_TX_CLK_SEL = 0 (XTAL clock 40 MHz)
+     *   I2S_TX_CLKM_DIV_NUM = 2 (40 MHz / 2 = 20.000 MHz)
      */
-    uint32_t clk_conf = (2u << I2S_TX_CLK_SEL_S) |
-                        (12u << I2S_TX_CLKM_DIV_NUM_S) |
-                        I2S_TX_CLK_ACTIVE;
-    REG_WRITE(I2S_TX_CLK_CONF_REG(0), clk_conf);
-
-    /* Enable Tx clock generator */
-    REG_SET_BIT(I2S_TX_CLK_CONF_REG(0), I2S_TX_CLK_EN);
+    uint32_t clk_conf = I2S_CLK_EN |
+                        I2S_TX_CLK_ACTIVE |
+                        (0u << I2S_TX_CLK_SEL_S) |
+                        (2u << I2S_TX_CLKM_DIV_NUM_S);
+    REG_WRITE(I2S_TX_CLKM_CONF_REG(0), clk_conf);
 
     /*
      * Route I2S0 MCLK to GPIO 41 via GPIO Matrix:

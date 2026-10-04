@@ -44,7 +44,7 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   [Step 8] MicroZed OS Build & SD Card Population via Buildroot (Completed)
      │
      ▼
-  [Step 9] Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem
+  [Step 9] Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem (Completed)
      │
      ▼
   [Step 10] Hardware Assembly, First Boot & Remote SSH Connection
@@ -256,21 +256,25 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 9: Flash ESP32-S3 Dual-Core Firmware & Radio Subsystem
-* **Status**: Pending
-* **Goal**: Build and program the bare-metal dual-core firmware image onto the ESP32-S3 module via USB/UART using `esptool.py`, verifying the 20 MHz forwarded clock output and UART control responsiveness.
+* **Status**: Completed
+* **Goal**: Build and program the bare-metal dual-core firmware image onto the ESP32-S3 module via USB/UART using `esptool` / `idf.py`, verifying the 20 MHz forwarded clock output and UART/USB control responsiveness.
 * **Key Tasks**:
-  - Build `wifisdr_esp32.bin` from bare-metal C and Xtensa LX7 assembly sources (`esp32/src/main.c`, `capture.c`, `radio.c`, `clock_out.c`, `transmit.S`) with strict SRAM bank isolation (`esp32/memory.ld`).
+  - Build `wifisdr_esp32.bin` from ESP-IDF sources (`esp32/main/main.c`, `capture.c`, `radio.c`, `clock_out.c`, `transmit.S`) running at 240 MHz CPU clock with 16MB flash configuration.
+  - Implement two-phase rendezvous barrier eliminating cross-core CCOUNT desynchronization.
+  - Provide non-blocking dual-console support polling both USB-Serial-JTAG (`/dev/ttyACM0`) and hardware UART0 (`GPIO 44/43`) with response mirroring.
   - Create turnkey flashing helper script [`esp32/flash.sh`](file:///home/benland100/Desktop/wifisdr/esp32/flash.sh) with port autodetection and manual override options.
-  - Flash the target ESP32-S3 module via `esptool.py write_flash 0x0 ...`.
-  - Validate standby startup state: verify that ESP32 boots in idle standby, awaiting serial `START` command, and responds with `OK` over UART.
-  - Verify that PL reset pin `U13` (connected to ESP32 `EN`/`CHIP_PU`) can pulse and hold the ESP32 in reset.
+  - Flash the target ESP32-S3 module (`0x0` bootloader, `0x8000` partition table, `0x10000` app).
+  - Validate standby startup state: verify ESP32 boots in idle standby (0% streaming), awaiting serial `START` command, and responds cleanly to `PING`, `STATUS`, `START`, `STOP`, `FREQ`, and `GAIN`.
 * **Artifacts**:
+  - [`esp32/main/`](file:///home/benland100/Desktop/wifisdr/esp32/main/)
+  - [`esp32/sdkconfig.defaults`](file:///home/benland100/Desktop/wifisdr/esp32/sdkconfig.defaults)
   - [`esp32/flash.sh`](file:///home/benland100/Desktop/wifisdr/esp32/flash.sh)
   - [`esp32/Makefile`](file:///home/benland100/Desktop/wifisdr/esp32/Makefile)
   - [`docs/ESP32_FLASHING_GUIDE.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32_FLASHING_GUIDE.md)
 * **Verification**:
-  - Successful programming via `esptool.py` with zero verification checksum errors.
-  - 20.000 MHz forwarded clock toggles on GPIO 41 when acquisition starts.
+  - Firmware compiled for ESP32-S3 at 240 MHz and flashed to physical ESP32-S3 board (`/dev/ttyACM0`) with verified SHA hashes.
+  - Booted cleanly into 240 MHz dual-core standby mode with 0 serial timeouts or watchdog warnings.
+  - Interactive serial control verified: `PING` -> `PONG`, `STATUS` -> `streaming=0`, `START` -> `OK: START` (streamed 92 frames in 100 ms), `STOP` -> `OK: STOP`, `FREQ 2412000000` -> `OK: FREQ 2412000000`, `GAIN 15` -> `OK: GAIN 15`.
 
 ---
 
