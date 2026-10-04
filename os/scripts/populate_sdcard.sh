@@ -206,6 +206,7 @@ fi
 echo "  - Creating uEnv.txt boot configuration..."
 cat > "${BOOT_MOUNT}/uEnv.txt" << 'EOF'
 bootargs=console=ttyPS0,115200 root=/dev/mmcblk0p2 rw rootwait uio_pdrv_genirq.of_id=generic-uio
+ethaddr=00:0a:35:a0:f2:b8
 bitstream_image=wifisdr.bit
 loadbit_addr=0x2000000
 uenvcmd=if fatload mmc 0 ${loadbit_addr} ${bitstream_image}; then echo [WiFiSDR] Programming PL FPGA...; fpga loadb 0 ${loadbit_addr} ${filesize}; fi; echo [WiFiSDR] Loading MicroZed Linux Kernel...; fatload mmc 0 0x3000000 uImage; fatload mmc 0 0x2A00000 devicetree.dtb; bootm 0x3000000 - 0x2A00000

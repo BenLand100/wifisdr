@@ -152,6 +152,10 @@ if [ -n "${DTB_FILE}" ]; then
         status = "okay";
     };
 };
+
+&{/axi/ethernet@e000b000} {
+    local-mac-address = [00 0a 35 a0 f2 b8];
+};
 EOF
     dtc -I dts -O dtb "${BUILD_DIR}/base_tree.dts" -o "${BUILDROOT_OUT}/devicetree.dtb"
     cp "${BUILDROOT_OUT}/devicetree.dtb" "${BUILDROOT_OUT}/zynq-microzed.dtb"

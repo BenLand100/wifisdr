@@ -155,12 +155,15 @@ The script will automatically:
 
 If populating manually:
 
-1. **Partition 1 (FAT32)**:
+1. **Partition 1 (FAT32 BOOT)**:
    ```bash
    cp outputs/BOOT.BIN /run/media/$USER/BOOT/
+   cp outputs/buildroot/system.dtb /run/media/$USER/BOOT/
    cp outputs/buildroot/devicetree.dtb /run/media/$USER/BOOT/
    cp outputs/buildroot/uImage /run/media/$USER/BOOT/
-   cp outputs/buildroot/uEnv.txt /run/media/$USER/BOOT/
+   cp outputs/buildroot/boot.scr /run/media/$USER/BOOT/
+   cp outputs/buildroot/boot.scr /run/media/$USER/BOOT/boot.scr.uimg
+   cp outputs/wifisdr.bit /run/media/$USER/BOOT/
    ```
 2. **Partition 2 (ext4 RootFS)**:
    ```bash
@@ -177,13 +180,36 @@ If populating manually:
    ```
 3. Eject the SD card:
    ```bash
-   udisksctl unmount -b /dev/sdX1
-   udisksctl unmount -b /dev/sdX2
+   sudo umount /run/media/$USER/BOOT
+   sudo umount /run/media/$USER/rootfs
    ```
 4. Insert into MicroZed, connect an Ethernet cable to your router/PC, and power on the board.
 5. Access via SSH:
    ```bash
-   ssh root@192.168.1.100
+   ssh root@<microzed_ip>
    wifisdr-diag
    ```
+
+---
+
+## 8. Fixed Hardware MAC Address Configuration
+The MicroZed SOM does not feature an onboard MAC EEPROM; modern U-Boot 2023.01 defaults to generating a random MAC address on boot unless explicitly configured.
+WiFiSDR configures a persistent fixed MAC address:
+* **MAC Address**: `00:0a:35:a0:f2:b8` (Xilinx OUI `00:0a:35`, Board ID `a0:f2:b8`)
+* **U-Boot Distro Script (`outputs/buildroot/boot.cmd` -> `boot.scr`)**:
+  ```sh
+  if test -z "${ethaddr}"; then
+      setenv ethaddr 00:0a:35:a0:f2:b8
+  fi
+  ```
+* **Device Tree Blob (`devicetree.dtb` / `system.dtb`)**:
+  ```dts
+  &{/axi/ethernet@e000b000} {
+      local-mac-address = [00 0a 35 a0 f2 b8];
+  };
+  ```
+* **U-Boot Environment (`uEnv.txt`)**:
+  ```ini
+  ethaddr=00:0a:35:a0:f2:b8
+  ```
 
