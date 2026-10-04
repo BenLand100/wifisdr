@@ -80,9 +80,9 @@ puts "Generating Utilization Report..."
 report_utilization -file [file join $output_dir "utilization.rpt"]
 
 # 7. Export Bitstream & Hardware Platform (.xsa)
-set bit_src [get_files -quiet -filter {NAME =~ *.bit} -of_objects [get_runs impl_1]]
-if {$bit_src ne ""} {
-    file copy -force [lindex $bit_src 0] [file join $output_dir "wifisdr.bit"]
+set bit_file [file join $build_dir "${proj_name}.runs" "impl_1" "${bd_name}_wrapper.bit"]
+if {[file exists $bit_file]} {
+    file copy -force $bit_file [file join $output_dir "wifisdr.bit"]
     puts "Copied bitstream to: [file join $output_dir "wifisdr.bit"]"
 }
 

@@ -4,7 +4,7 @@
 # ==============================================================================
 
 if {![info exists target_part]} {
-    set target_part "xc7z010clg400-1"
+    set target_part "xc7z020clg400-1"
 }
 
 set proj_name        "wifisdr_microzed"
