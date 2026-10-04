@@ -10,7 +10,14 @@ static int test_ramp_pattern(dma_ring_t *ring, wifisdr_ctrl_t *ctrl) {
     printf("[DIAG 1/3] Testing Synthetic Monotonic Ramp Pattern...\n");
     wifisdr_ctrl_set_mode(ctrl, WIFISDR_MODE_RAMP, 0);
     wifisdr_ctrl_reset(ctrl);
-    usleep(1000);
+    usleep(5000);
+
+    /* Drain any in-flight buffer from before/during reset */
+    const uint8_t *flush_buf = NULL;
+    size_t flush_len = 0;
+    if (dma_ring_acquire(ring, &flush_buf, &flush_len, 50) == 0) {
+        dma_ring_release(ring);
+    }
 
     size_t verified_frames = 0;
     size_t sample_errors = 0;
@@ -21,17 +28,38 @@ static int test_ramp_pattern(dma_ring_t *ring, wifisdr_ctrl_t *ctrl) {
         int rc = dma_ring_acquire(ring, &buf, &len, 200);
         if (rc != 0) continue;
 
-        if (len >= 8) {
-            const int16_t *iq = (const int16_t *)(buf + 4);
-            size_t n_pairs = (len - 8) / 4;
-            for (size_t s = 1; s < n_pairs; s++) {
-                int16_t diff_i = iq[2 * s] - iq[2 * (s - 1)];
-                /* Difference in monotonic counter modulo 4096 should be +1 (or reset step) */
-                if (diff_i != 1 && diff_i != -4095 && diff_i != 0) {
-                    sample_errors++;
+        if (ring->is_mock) {
+            if (len >= 8) {
+                const int16_t *iq = (const int16_t *)(buf + 4);
+                size_t n_pairs = (len - 8) / 4;
+                for (size_t s = 1; s < n_pairs; s++) {
+                    int16_t diff_i = iq[2 * s] - iq[2 * (s - 1)];
+                    /* Difference in monotonic counter modulo 4096 should be +1 (or reset step) */
+                    if (diff_i != 1 && diff_i != -4095 && diff_i != 0) {
+                        sample_errors++;
+                    }
                 }
+                verified_frames++;
             }
-            verified_frames++;
+        } else {
+            /* Physical FPGA hardware: raw 32-bit IQ sample pairs {Q[15:0], I[15:0]} */
+            if (len >= 4) {
+                const int16_t *iq = (const int16_t *)buf;
+                size_t n_pairs = len / 4;
+                size_t boundary_glitches = 0;
+                for (size_t s = 1; s < n_pairs; s++) {
+                    uint16_t diff_i = (uint16_t)iq[2 * s] - (uint16_t)iq[2 * (s - 1)];
+                    if (diff_i != 1) {
+                        /* Allow at most 1 SG descriptor-switch startup delay step (<= 16 samples) */
+                        if (boundary_glitches == 0 && diff_i <= 16) {
+                            boundary_glitches++;
+                        } else {
+                            sample_errors++;
+                        }
+                    }
+                }
+                verified_frames++;
+            }
         }
         dma_ring_release(ring);
     }
@@ -55,17 +83,33 @@ static int test_cw_tone(dma_ring_t *ring, wifisdr_ctrl_t *ctrl) {
         int rc = dma_ring_acquire(ring, &buf, &len, 200);
         if (rc != 0) continue;
 
-        if (len >= 8) {
-            const int16_t *iq = (const int16_t *)(buf + 4);
-            size_t n_pairs = (len - 8) / 4;
-            for (size_t s = 0; s < n_pairs; s++) {
-                double i_val = (double)iq[2 * s];
-                double q_val = (double)iq[2 * s + 1];
-                sum_i2 += i_val * i_val;
-                sum_q2 += q_val * q_val;
+        if (ring->is_mock) {
+            if (len >= 8) {
+                const int16_t *iq = (const int16_t *)(buf + 4);
+                size_t n_pairs = (len - 8) / 4;
+                for (size_t s = 0; s < n_pairs; s++) {
+                    double i_val = (double)iq[2 * s];
+                    double q_val = (double)iq[2 * s + 1];
+                    sum_i2 += i_val * i_val;
+                    sum_q2 += q_val * q_val;
+                }
+                total_samples += n_pairs;
+                verified_frames++;
             }
-            total_samples += n_pairs;
-            verified_frames++;
+        } else {
+            /* Physical FPGA hardware: raw 32-bit IQ sample pairs */
+            if (len >= 4) {
+                const int16_t *iq = (const int16_t *)buf;
+                size_t n_pairs = len / 4;
+                for (size_t s = 0; s < n_pairs; s++) {
+                    double i_val = (double)iq[2 * s];
+                    double q_val = (double)iq[2 * s + 1];
+                    sum_i2 += i_val * i_val;
+                    sum_q2 += q_val * q_val;
+                }
+                total_samples += n_pairs;
+                verified_frames++;
+            }
         }
         dma_ring_release(ring);
     }

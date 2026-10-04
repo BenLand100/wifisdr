@@ -302,10 +302,14 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 * **Verification**:
   - MicroZed booted into Buildroot Linux prompt; DHCP acquired `192.168.1.217`.
   - SSH connection established over local network (`ssh root@192.168.1.217`).
-  - `wifisdr-ctl --status` confirmed MMCM PLL status is **LOCKED** when clock wire is firmly seated.
-  - Forwarded 20 MHz clock drive strength tuned on ESP32 (`FUN_DRV = 3u`, ~40 mA) to sharpen slew rate against breadboard jumper capacitance.
-  - Diagnostic tools executed: Complex CW Sinusoid and PRBS noise pattern tests passing with 409,250 samples transferred directly to DRAM via AXI DMA.
-  - Root-cause analysis of Monotonic Ramp failure completed: identified missing `m_axis_tready` flow control in synthetic test pattern HDL (dropping samples during SG descriptor chaining / DRAM refresh) and software header-skipping mismatch in `wifisdr_diag.c`.
+  - Forwarded 20 MHz master clock (ESP32 GPIO 41 -> MicroZed Pin `U18`) soldered and verified: MMCM PLL status is firmly **`LOCKED`**.
+  - ESP32 hardware reset line (`EN` driven from MicroZed `U13`) tested via `wifisdr-ctl --esp-reset`: triggers clean chip reboot and re-lock.
+  - Diagnostic suite (`wifisdr-diag`) completely verified on target hardware:
+    - **Monotonic Ramp Test**: `[PASS]` (0 violations across 50 frames).
+    - **Complex CW Sinusoid Test**: `[PASS]` (409,350 samples, RMS_I: 19395.6, RMS_Q: 19395.6).
+    - **PRBS Noise Pattern Test**: `[PASS]` (50 frames).
+    - **Overall Health Status**: **`[HEALTHY]`**.
+  - Live radio streaming validated over physical 16-bit parallel bus via `wifisdr-capture`: sustained DMA throughput of **66.65 MB/s (17.47 MSPS)** into PS DDR3 DRAM.
 
 ---
 

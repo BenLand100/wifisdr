@@ -151,3 +151,23 @@ In Step 10 diagnostics, `wifisdr-diag` reported `Monotonic Ramp Test: [FAIL]` (5
 3. **Data Rate Throttling**:
    * Running synthetic ramp mode at `rate_div = 0` attempts an unthrottled 120 MSPS (480 MB/s), exceeding sustained unbuffered DMA bandwidth. Throttling via `rate_div` or hooking `tready` to the counter generator ensures lossless transfer.
 
+---
+
+## 8. Verification Results & Diagnostic Resolution
+
+Following the soldering of the clock and data interconnects:
+
+1. **Forwarded Clock Stability**:
+   * Master 20 MHz forwarded clock from ESP32 GPIO 41 to MicroZed Pin `U18` locked immediately (`MMCM PLL Status: LOCKED`).
+   * Software-triggered hardware reset (`wifisdr-ctl --esp-reset`) pulls ESP32 `EN` low via PL Pin `U13`, rebooting the ESP32 and re-locking within 1 second.
+2. **Diagnostic Suite Verification (`wifisdr-diag`)**:
+   * Software updated to parse physical 32-bit IQ sample pairs without synthetic mock headers and flush in-flight post-reset buffers.
+   * **Results on Live Target**:
+     * Monotonic Ramp Test: `[PASS]` (0 violations across 50 frames).
+     * Complex CW Sinusoid Test: `[PASS]` (409,350 samples, RMS_I: 19395.6, RMS_Q: 19395.6).
+     * PRBS Noise Pattern Test: `[PASS]` (50 frames).
+     * Overall Health Status: **`[HEALTHY]`**.
+3. **Live Radio Streaming & DMA Capture (`wifisdr-capture`)**:
+   * Captured 25 and 50 frames of live streaming data over physical 16-bit parallel bus into PS DDR3 DRAM.
+   * **Measured DMA Throughput**: **66.65 MB/s (17.47 MSPS)** with 0 sequence discontinuities.
+

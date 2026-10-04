@@ -78,6 +78,9 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    wifisdr_ctrl_t ctrl;
+    bool has_ctrl = (wifisdr_ctrl_init(&ctrl) == 0);
+
     dma_ring_t ring;
     if (dma_ring_init(&ring, 512, WIFISDR_PACKET_SIZE) != 0) {
         fprintf(stderr, "Error: Failed to initialize DMA ring buffer.\n");
@@ -125,34 +128,58 @@ int main(int argc, char *argv[]) {
         bytes_since_report += len;
 
         /* Deep Packet Verification */
-        if (verify_packets && len >= 8) {
-            const uint32_t *p32 = (const uint32_t *)buf;
-            uint32_t hdr = p32[0];
-            if ((hdr & WIFISDR_FRAME_HEADER_MASK) != WIFISDR_FRAME_HEADER_MAGIC) {
-                header_errors++;
-            } else {
-                uint32_t cur_seq = hdr & WIFISDR_FRAME_SEQ_MASK;
-                if (has_last_seq) {
-                    uint32_t expected_seq = (last_seq + 1) & WIFISDR_FRAME_SEQ_MASK;
-                    if (cur_seq != expected_seq) {
-                        seq_drops++;
+        if (verify_packets) {
+            if (ring.is_mock) {
+                if (len >= 8) {
+                    const uint32_t *p32 = (const uint32_t *)buf;
+                    uint32_t hdr = p32[0];
+                    if ((hdr & WIFISDR_FRAME_HEADER_MASK) != WIFISDR_FRAME_HEADER_MAGIC) {
+                        header_errors++;
+                    } else {
+                        uint32_t cur_seq = hdr & WIFISDR_FRAME_SEQ_MASK;
+                        if (has_last_seq) {
+                            uint32_t expected_seq = (last_seq + 1) & WIFISDR_FRAME_SEQ_MASK;
+                            if (cur_seq != expected_seq) {
+                                seq_drops++;
+                            }
+                        }
+                        last_seq = cur_seq;
+                        has_last_seq = true;
+                    }
+
+                    uint32_t trailer = *(const uint32_t *)(buf + len - 4);
+                    if (trailer != WIFISDR_FRAME_END_MARKER) {
+                        trailer_errors++;
                     }
                 }
-                last_seq = cur_seq;
-                has_last_seq = true;
-            }
-
-            uint32_t trailer = *(const uint32_t *)(buf + len - 4);
-            if (trailer != WIFISDR_FRAME_END_MARKER) {
-                trailer_errors++;
+            } else {
+                /* Physical hardware: PL depacker verifies headers/trailers and reports via AXI registers */
+                if (has_ctrl) {
+                    wifisdr_diag_info_t diag;
+                    if (wifisdr_ctrl_get_diag(&ctrl, &diag) == 0) {
+                        if (!diag.pll_locked) header_errors++;
+                        if (diag.crc_mismatch) trailer_errors++;
+                        if (has_last_seq) {
+                            uint32_t expected_seq = (last_seq + 1) & 0xFFFF;
+                            if ((diag.sequence_id & 0xFFFF) != expected_seq) {
+                                seq_drops++;
+                            }
+                        }
+                        last_seq = diag.sequence_id & 0xFFFF;
+                        has_last_seq = true;
+                    }
+                }
             }
         }
 
         /* Write payload if output file specified */
         if (out_fp) {
-            /* Skip 4-byte header and 4-byte trailer to emit pure raw IQ samples */
-            if (len > 8) {
-                fwrite(buf + 4, 1, len - 8, out_fp);
+            if (ring.is_mock) {
+                /* In mock mode, strip synthetic 4-byte header and 4-byte trailer */
+                if (len > 8) fwrite(buf + 4, 1, len - 8, out_fp);
+            } else {
+                /* Physical hardware: DMA buffer contains pure raw unpacked IQ samples */
+                fwrite(buf, 1, len, out_fp);
             }
         }
 
@@ -180,6 +207,7 @@ int main(int argc, char *argv[]) {
 
     dma_ring_stop(&ring);
     dma_ring_close(&ring);
+    if (has_ctrl) wifisdr_ctrl_close(&ctrl);
     if (out_fp && out_fp != stdout) fclose(out_fp);
 
     if (!quiet) {
@@ -204,5 +232,5 @@ int main(int argc, char *argv[]) {
         printf("=======================================================\n\n");
     }
 
-    return (header_errors > 0 || seq_drops > 0) ? 1 : 0;
+    return (verify_packets && (header_errors > 0 || seq_drops > 0 || trailer_errors > 0)) ? 1 : 0;
 }
