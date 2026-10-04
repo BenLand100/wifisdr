@@ -195,13 +195,8 @@ if [ -f "${BOOT_SCR}" ]; then
     cp -v "${BOOT_SCR}" "${BOOT_MOUNT}/boot.scr.uimg"
 fi
 
-# Copy extlinux.conf
-EXTLINUX_CONF="${BUILDROOT_OUT}/extlinux.conf"
-if [ -f "${EXTLINUX_CONF}" ]; then
-    echo "  - Installing extlinux/extlinux.conf..."
-    mkdir -p "${BOOT_MOUNT}/extlinux"
-    cp -v "${EXTLINUX_CONF}" "${BOOT_MOUNT}/extlinux/extlinux.conf"
-fi
+# Clean up extlinux directory to ensure U-Boot runs boot.scr (which loads wifisdr.bit)
+rm -rf "${BOOT_MOUNT}/extlinux"
 
 echo "  - Creating uEnv.txt boot configuration..."
 cat > "${BOOT_MOUNT}/uEnv.txt" << 'EOF'

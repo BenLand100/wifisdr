@@ -31,6 +31,7 @@ This document records the architectural details of the FPGA Programmable Logic (
   * `CLKOUT1` (120.000 MHz): `DIVIDE = 10` (Core processing and AXI4-Stream clock).
   * `CLKOUT2` (50.000 MHz): `DIVIDE = 24` (Auxiliary / AXI-Lite clock).
 * **Reset Synchronizer**: An active-high asynchronous reset synchronizer holds the 120 MHz pipeline in reset until the MMCM is locked (`LOCKED == 1`).
+* **AXI DMA Clock Dependency (PG021)**: The AXI DMA S2MM interface clock `m_axi_s2mm_aclk` is connected to `wifisdr/m_axis_aclk` (120 MHz from MMCM). Per Xilinx PG021, the S2MM channel reset (`CR_RESET`) requires active clock cycles on `m_axi_s2mm_aclk` to complete internal state machine reset. When the ESP32 is disconnected (or idle in standby before forwarding the 20 MHz clock), the MMCM reports `UNLOCKED`, `m_axi_s2mm_aclk` is quiescent, and the DMA reset bit remains asserted until the 20 MHz clock starts.
 
 ---
 

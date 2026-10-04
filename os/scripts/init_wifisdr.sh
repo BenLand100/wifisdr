@@ -26,7 +26,7 @@ if ! ifconfig eth0 | grep -q "inet "; then
 fi
 
 # 5. Ensure SSH (Dropbear or OpenSSH) is running
-if ! pgrep -x "dropbear" >/dev/null && ! pgrep -x "sshd" >/dev/null; then
+if ! pidof dropbear >/dev/null 2>&1 && ! pidof sshd >/dev/null 2>&1; then
     echo "[WiFiSDR] Starting Dropbear SSH daemon..."
     dropbear -B -R 2>/dev/null || /etc/init.d/dropbear start 2>/dev/null || true
 fi
