@@ -187,6 +187,22 @@ if [ -f "${BIT_IMG}" ]; then
     cp -v "${BIT_IMG}" "${BOOT_MOUNT}/wifisdr.bit"
 fi
 
+# Copy boot.scr script
+BOOT_SCR="${BUILDROOT_OUT}/boot.scr"
+if [ -f "${BOOT_SCR}" ]; then
+    echo "  - Copying boot.scr & boot.scr.uimg ($(du -h "${BOOT_SCR}" | cut -f1))..."
+    cp -v "${BOOT_SCR}" "${BOOT_MOUNT}/boot.scr"
+    cp -v "${BOOT_SCR}" "${BOOT_MOUNT}/boot.scr.uimg"
+fi
+
+# Copy extlinux.conf
+EXTLINUX_CONF="${BUILDROOT_OUT}/extlinux.conf"
+if [ -f "${EXTLINUX_CONF}" ]; then
+    echo "  - Installing extlinux/extlinux.conf..."
+    mkdir -p "${BOOT_MOUNT}/extlinux"
+    cp -v "${EXTLINUX_CONF}" "${BOOT_MOUNT}/extlinux/extlinux.conf"
+fi
+
 echo "  - Creating uEnv.txt boot configuration..."
 cat > "${BOOT_MOUNT}/uEnv.txt" << 'EOF'
 bootargs=console=ttyPS0,115200 root=/dev/mmcblk0p2 rw rootwait uio_pdrv_genirq.of_id=generic-uio

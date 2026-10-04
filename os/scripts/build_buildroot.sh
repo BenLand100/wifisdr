@@ -174,6 +174,42 @@ loadbit_addr=0x2000000
 uenvcmd=if fatload mmc 0 ${loadbit_addr} ${bitstream_image}; then echo "Programming FPGA with ${bitstream_image}..."; fpga loadb 0 ${loadbit_addr} ${filesize}; fi
 EOF
 
+# Generate boot.scr using mkimage for U-Boot distro_boot
+MKIMAGE="${BUILDROOT_DIR}/output/host/bin/mkimage"
+if [ -x "${MKIMAGE}" ]; then
+    echo "  Generating boot.scr for U-Boot..."
+    cat > "${BUILDROOT_OUT}/boot.cmd" << 'EOF'
+echo "=========================================================="
+echo " WiFiSDR MicroZed Automated Boot"
+echo "=========================================================="
+setenv bootargs "console=ttyPS0,115200 root=/dev/mmcblk0p2 rw rootwait uio_pdrv_genirq.of_id=generic-uio"
+
+# 1. Program FPGA Bitstream if present
+if test -e mmc 0:1 wifisdr.bit; then
+    echo "[WiFiSDR] Loading wifisdr.bit into memory..."
+    fatload mmc 0:1 0x2000000 wifisdr.bit
+    echo "[WiFiSDR] Programming Zynq PL FPGA fabric..."
+    fpga loadb 0 0x2000000 ${filesize}
+fi
+
+# 2. Load Linux Kernel and Device Tree
+echo "[WiFiSDR] Loading Linux kernel (uImage)..."
+fatload mmc 0:1 0x3000000 uImage
+
+echo "[WiFiSDR] Loading Device Tree..."
+if fatload mmc 0:1 0x2A00000 system.dtb; then
+    echo "[WiFiSDR] Loaded system.dtb"
+elif fatload mmc 0:1 0x2A00000 devicetree.dtb; then
+    echo "[WiFiSDR] Loaded devicetree.dtb"
+fi
+
+# 3. Boot Linux
+echo "[WiFiSDR] Booting Linux..."
+bootm 0x3000000 - 0x2A00000
+EOF
+    "${MKIMAGE}" -A arm -O linux -T script -C none -a 0 -e 0 -n "WiFiSDR Boot Script" -d "${BUILDROOT_OUT}/boot.cmd" "${BUILDROOT_OUT}/boot.scr"
+fi
+
 # Copy u-boot to os/boot if missing
 if [ -f "${IMAGES_DIR}/u-boot.elf" ] && [ ! -f "${ROOT_DIR}/os/boot/u-boot.elf" ]; then
     mkdir -p "${ROOT_DIR}/os/boot"
