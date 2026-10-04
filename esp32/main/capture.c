@@ -270,7 +270,12 @@ void capture_init(void) {
     s_ring.switch_settle = 48u;
 
     for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
-        fill_sentinels(b, 0, LINK_RING_PAIRS);
+        uint32_t *p = bank_ptr(b);
+        for (unsigned k = 0; k < LINK_RING_PAIRS; k++) {
+            uint32_t i_samp = k & 0x3FFu;
+            uint32_t q_samp = (k ^ 0x200u) & 0x3FFu;
+            p[k] = (q_samp << 10) | i_samp;
+        }
     }
 
     s_streaming_active = false;
@@ -329,17 +334,8 @@ static void run_alternating_lane(unsigned lane, void (*transmit)(tx_descriptor_t
         }
 
         if (s_capture_mode == CAPTURE_MODE_FRAMED_RAMP) {
-            /* Synthetic 16-pair SIMD monotonic ramp */
-            uint32_t *p = bank_ptr(b);
-            uint32_t base_k = sequence * 16384u;
-            for (uint32_t k = 0; k < 16384u; k++) {
-                uint32_t val = (base_k + k) & 0x3FFu; // 10-bit count
-                uint32_t i_samp = val;
-                uint32_t q_samp = (val ^ 0x200u) & 0x3FFu;
-                p[k] = (q_samp << 10) | i_samp;
-            }
-
-            prepare_descriptor(lane, b, 0, 16384u, sequence);
+            uint32_t first = (sequence * LINK_MIN_PAIRS) & (LINK_RING_PAIRS - 1);
+            prepare_descriptor(lane, b, first, LINK_MIN_PAIRS, sequence);
 
             /* Alternating wait: Core 0 waits for Core 1, Core 1 waits for Core 0 */
             while (!s_ring.valid[b] && s_streaming_active) {

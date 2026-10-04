@@ -60,3 +60,4 @@ venv/
 .*.kate-swp
 .vscode/
 .idea/
+scratch/

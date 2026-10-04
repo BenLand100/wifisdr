@@ -15,6 +15,10 @@ if {[get_projects -quiet $proj_name] eq ""} {
 
 # Add all HDL sources
 add_files -norecurse [glob [file join $hdl_dir "*.v"]]
+if {[llength [glob -nocomplain [file join $hdl_dir "*.vh"]]] > 0} {
+    add_files -norecurse [glob [file join $hdl_dir "*.vh"]]
+}
+set_property file_type SystemVerilog [get_files [glob [file join $hdl_dir "*.v"]]]
 update_compile_order -fileset sources_1
 
 # Create Block Design

@@ -1,0 +1,18 @@
+`ifndef PROTOCOL_VH
+`define PROTOCOL_VH
+
+`define LINK_VERSION          3
+`define LINK_PAIRS_PER_SECOND 80000000
+`define LINK_END_MARKER       32'hA5FAA96D
+`define LINK_RING_PAIRS       16384
+`define LINK_THRESHOLD_PAIRS  15360
+`define LINK_MIN_PAIRS        15360
+`define LINK_MAX_PAIRS        16288
+`define LINK_MARKER_CYCLES    240
+`define LINK_GROUP_PAIRS      16
+`define LINK_GROUP_BYTES      40
+`define LINK_GROUP_CYCLES     91
+`define LINK_HEADER_BYTES     8
+`define LINK_TRAILER_BYTES    8
+
+`endif

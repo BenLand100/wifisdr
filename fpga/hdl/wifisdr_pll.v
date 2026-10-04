@@ -11,7 +11,7 @@ module wifisdr_pll #(
     input  wire clk_in20m,  // 20 MHz input from ESP32-S3 GPIO 41 (MRCC pin)
     input  wire reset,      // Asynchronous active-high reset
     output wire clk_240m,   // 240 MHz sampling clock
-    output wire clk_80m,   // 80 MHz processing & AXI-Stream clock
+    output wire clk_120m,   // 120 MHz processing & AXI-Stream clock
     output wire clk_50m,    // 50 MHz auxiliary / control clock
     output wire locked      // MMCM locked output
 );
@@ -41,7 +41,7 @@ module wifisdr_pll #(
 
     BUFG bufg_clk1 (
         .I(clk1_unbuf),
-        .O(clk_80m)
+        .O(clk_120m)
     );
 
     BUFG bufg_clk2 (
@@ -64,7 +64,7 @@ module wifisdr_pll #(
         .CLKOUT0_DIVIDE_F(5.000),     // 240 MHz
         .CLKOUT0_PHASE(0.000),
         .CLKOUT0_DUTY_CYCLE(0.500),
-        .CLKOUT1_DIVIDE(15),          // 80 MHz (1200 / 15)
+        .CLKOUT1_DIVIDE(10),          // 120 MHz (1200 / 10)
         .CLKOUT1_PHASE(0.000),
         .CLKOUT1_DUTY_CYCLE(0.500),
         .CLKOUT2_DIVIDE(24),          // 50 MHz

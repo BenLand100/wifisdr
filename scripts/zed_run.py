@@ -24,8 +24,9 @@ def run_ssh_cmd(cmd, ip=DEFAULT_IP, timeout=10.0):
         ], capture_output=True, text=True, timeout=timeout)
         if res.stdout:
             print(res.stdout, end="")
-        if res.returncode == 0:
-            return 0
+        if res.stderr:
+            print(res.stderr, file=sys.stderr, end="")
+        return res.returncode
     except Exception:
         pass
     return None

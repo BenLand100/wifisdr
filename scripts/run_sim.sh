@@ -12,15 +12,17 @@ mkdir -p "$SIMDIR"
 cd "$SIMDIR"
 ROOT=../..
 
-xvlog --nolog "$GLBL" \
-    $ROOT/fpga/hdl/wifisdr_pll.v \
-    $ROOT/fpga/hdl/wifisdr_sfifo.v \
-    $ROOT/fpga/hdl/wifisdr_lane_rx.v \
-    $ROOT/fpga/hdl/wifisdr_deserializer.v \
-    $ROOT/fpga/hdl/wifisdr_depacker.v \
+xvlog -sv --nolog -i $ROOT/fpga/hdl "$GLBL" \
+    $ROOT/fpga/hdl/async_fifo.v \
+    $ROOT/fpga/hdl/snapshot.v \
+    $ROOT/fpga/hdl/link_input.v \
+    $ROOT/fpga/hdl/link_lane.v \
+    $ROOT/fpga/hdl/link_unpack.v \
+    $ROOT/fpga/hdl/reorder.v \
     $ROOT/fpga/hdl/wifisdr_test_pattern.v \
     $ROOT/fpga/hdl/wifisdr_axis_out.v \
     $ROOT/fpga/hdl/wifisdr_axis_top.v \
+    $ROOT/fpga/hdl/wifisdr_pll.v \
     $ROOT/fpga/tb/tb_wifisdr_pipeline.v
 xelab --nolog -debug typical -L unisims_ver work.tb_wifisdr_pipeline work.glbl -s tb_sim
 xsim --nolog tb_sim -R
