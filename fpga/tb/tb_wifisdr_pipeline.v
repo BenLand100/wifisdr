@@ -70,23 +70,15 @@ module tb_wifisdr_pipeline;
     );
 
     // -------------------------------------------------------------------------
-    // Helper task to send one byte on Lane 0 (held for 2 CPU cycles = 8.333 ns)
+    // Helper task to send one 16-bit sample (held for 3 CPU cycles = 12.500 ns @ 80 MSPS)
     // -------------------------------------------------------------------------
-    task send_lane0_byte(input [7:0] b);
+    task send_bus_sample(input [7:0] i_val, input [7:0] q_val);
         begin
             @(negedge dut.clk_240m);
-            lane0_data = b;
+            lane0_data = i_val;
+            lane1_data = q_val;
             @(negedge dut.clk_240m);
-        end
-    endtask
-
-    // Helper task to send 32-bit word, LSB first
-    task send_lane0_word(input [31:0] w);
-        begin
-            send_lane0_byte(w[7:0]);
-            send_lane0_byte(w[15:8]);
-            send_lane0_byte(w[23:16]);
-            send_lane0_byte(w[31:24]);
+            @(negedge dut.clk_240m);
         end
     endtask
 
@@ -177,55 +169,40 @@ module tb_wifisdr_pipeline;
         end
 
         // ---------------------------------------------------------------------
-        // TEST 4: Live ESP32 Radio Frame Reception & Depacker
+        // TEST 4: Live ESP32 Radio Frame Reception & Depacker (Option A)
         // ---------------------------------------------------------------------
-        $display("[TB] --- Test 4: Live ESP32 Radio Frame Reception & Depacking ---");
+        $display("[TB] --- Test 4: Option A Direct Symmetrical Frame Reception ---");
         cfg_test_mode_en = 0; // Switch to live deserializer
         sample_capture_count = 0;
         #200;
 
-        // 1. Send Lead Sync Marker: 240 cycles (1.0 us) of 0xFF, then 0x00
-        $display("[TB] Sending Lead Sync Marker (0xFF for 1.0 us)...");
-        lane0_data = 8'hFF;
-        repeat (240) @(negedge dut.clk_240m);
-        lane0_data = 8'h00;
-        repeat (2) @(negedge dut.clk_240m);
+        // 1. Send Preamble: 0xA55A for 4 samples (12 cycles of 240 MHz)
+        $display("[TB] Sending 16-bit Preamble (0xA55A)...");
+        lane0_data = 8'h5A;
+        lane1_data = 8'hA5;
+        repeat (12) @(negedge dut.clk_240m);
 
-        // 2. Send 8-byte Header: Sequence ID = 1, Layout Word
-        $display("[TB] Sending Header: Sequence ID=1...");
-        send_lane0_word(32'h00000001); // seq = 1
-        send_lane0_word(32'h40004000); // layout
-
-        // 3. Send Payload: 1024 groups of 16 pairs (40 bytes per group)
-        $display("[TB] Sending Payload groups...");
-        sim_crc = 32'h00000000;
-
-        for (g = 0; g < 1024; g = g + 1) begin
-            // 32 bytes for low 16-bits of 16 pairs
-            for (p = 0; p < 16; p = p + 1) begin
-                test_pair = 16'h1234 + p + (g * 13);
-                sim_crc = sim_crc ^ {16'h0000, test_pair};
-                send_lane0_byte(test_pair[7:0]);
-                send_lane0_byte(test_pair[15:8]);
-            end
-            // 8 bytes for upper 4 bits
-            for (p = 0; p < 8; p = p + 1) begin
-                send_lane0_byte(8'h00);
-            end
+        // 2. Send 16,384 monotonic samples
+        $display("[TB] Sending 16,384 monotonic samples...");
+        for (g = 0; g < 16384; g = g + 1) begin
+            send_bus_sample(g[7:0], g[15:8]);
         end
 
-        // 4. Send Trailer: CRC + End Marker (0x55AA55AA)
-        $display("[TB] Sending Trailer: CRC=%08x, EndMarker=0x55AA55AA...", sim_crc);
-        send_lane0_word(sim_crc);
-        send_lane0_word(32'h55AA55AA);
+        // 3. Send Trailer: 0x55AA for 4 samples (12 cycles of 240 MHz)
+        $display("[TB] Sending Trailer (0x55AA)...");
+        lane0_data = 8'hAA;
+        lane1_data = 8'h55;
+        repeat (12) @(negedge dut.clk_240m);
+        lane0_data = 8'h00;
+        lane1_data = 8'h00;
 
         #500;
-        $display("[TB] Frame Count = %0d, CRC Mismatch = %b", stat_frame_count, stat_crc_mismatch);
-        if (stat_frame_count >= 1 && stat_crc_mismatch == 1'b0) begin
-            $display("[TB] Test 4 PASSED: Frame received with matching CRC!");
+        $display("[TB] Frame Count = %0d, Captured Samples = %0d", stat_frame_count, sample_capture_count);
+        if (stat_frame_count >= 1 && sample_capture_count == 16384) begin
+            $display("[TB] Test 4 PASSED: Exactly 16,384 samples received with 0 dropped words!");
         end else begin
-            $display("[TB] Test 4 FAILED: Frame completed with frame_count=%0d, mismatch=%b",
-                     stat_frame_count, stat_crc_mismatch);
+            $display("[TB] Test 4 FAILED: Expected 16384 samples, got %0d (frame_count=%0d)",
+                     sample_capture_count, stat_frame_count);
             test_errors = test_errors + 1;
         end
 

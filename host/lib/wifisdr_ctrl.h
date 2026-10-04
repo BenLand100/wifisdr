@@ -26,7 +26,14 @@ typedef struct {
     uint32_t sequence_id;
     wifisdr_test_mode_t current_mode;
     uint8_t rate_div;
+    uint16_t raw_pins;
 } wifisdr_diag_info_t;
+
+/**
+ * Read instantaneous 16-bit physical GPIO bus state.
+ * Bits 7:0 = Lane 0 (Core 0), Bits 15:8 = Lane 1 (Core 1).
+ */
+int wifisdr_ctrl_get_pins(wifisdr_ctrl_t *ctx, uint16_t *pins);
 
 /**
  * Initialize WiFiSDR control interface.

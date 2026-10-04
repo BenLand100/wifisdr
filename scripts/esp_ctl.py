@@ -9,10 +9,17 @@ import time
 import argparse
 import serial
 
+import glob
+import os
+
 DEFAULT_PORT = "/dev/ttyACM0"
 DEFAULT_BAUD = 115200
 
 def get_serial(port, timeout=1.0):
+    if not os.path.exists(port):
+        matches = sorted(glob.glob("/dev/ttyACM*"))
+        if matches:
+            port = matches[0]
     return serial.Serial(port, DEFAULT_BAUD, timeout=timeout)
 
 def send_cmd(port, cmd, timeout=1.0):

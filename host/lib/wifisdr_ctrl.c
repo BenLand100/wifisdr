@@ -95,17 +95,19 @@ int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info) {
     if (!ctx || !info) return -1;
     memset(info, 0, sizeof(*info));
 
-    uint32_t cr = 0, sr = 0, fcnt = 0, seq = 0;
+    uint32_t cr = 0, sr = 0, fcnt = 0, seq = 0, pins = 0;
     if (ctx->is_mock) {
         cr = ctx->mock_cr;
         sr = ctx->mock_sr;
         fcnt = ctx->mock_frame_cnt++;
         seq = ctx->mock_seq_id++;
+        pins = 0;
     } else {
         cr = ctx->regs[WIFISDR_REG_CR / 4];
         sr = ctx->regs[WIFISDR_REG_SR / 4];
         fcnt = ctx->regs[WIFISDR_REG_FRAME_CNT / 4];
         seq = ctx->regs[WIFISDR_REG_SEQ_ID / 4];
+        pins = ctx->regs[WIFISDR_REG_RAW_PINS / 4];
     }
 
     info->pll_locked    = (sr & WIFISDR_SR_PLL_LOCKED) != 0;
@@ -113,6 +115,7 @@ int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info) {
     info->frame_active  = (sr & WIFISDR_SR_FRAME_ACTIVE) != 0;
     info->frame_count   = fcnt;
     info->sequence_id   = seq;
+    info->raw_pins      = (uint16_t)(pins & 0xFFFFu);
 
     if (!(cr & WIFISDR_CR_TEST_MODE_EN)) {
         info->current_mode = WIFISDR_MODE_LIVE;
@@ -123,6 +126,16 @@ int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info) {
         else info->current_mode = WIFISDR_MODE_PRBS;
     }
     info->rate_div = (uint8_t)((cr & WIFISDR_CR_RATE_DIV_MASK) >> WIFISDR_CR_RATE_DIV_SHIFT);
+    return 0;
+}
+
+int wifisdr_ctrl_get_pins(wifisdr_ctrl_t *ctx, uint16_t *pins) {
+    if (!ctx || !pins) return -1;
+    if (ctx->is_mock) {
+        *pins = 0;
+        return 0;
+    }
+    *pins = (uint16_t)(ctx->regs[WIFISDR_REG_RAW_PINS / 4] & 0xFFFFu);
     return 0;
 }
 

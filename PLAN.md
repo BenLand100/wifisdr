@@ -313,20 +313,48 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
-### Step 11: End-to-End System Validation, CRC Checks & Tuning
-* **Goal**: Validate continuous streaming integrity, benchmark sustained data rate across the full chain (ESP32-S3 -> PL -> DRAM -> PS -> Ethernet), and calibrate RF performance.
-* **Key Tasks**:
-  - End-to-end CRC check: verify that link units match CRC between ESP32 transmitter, FPGA depacker, and host software.
-  - Measure packet loss and DRAM buffer headroom under sustained 80 MSPS / decimation workloads.
-  - Tune RF across 2.4 GHz Wi-Fi channels and verify live waterfall display in SDR++.
-  - Document benchmark results and create system startup automation scripts.
-* **Artifacts**:
-  - `scripts/benchmark_stream.py`
-  - `docs/BENCHMARK_RESULTS.md`
-  - `scripts/deploy_target.sh`
-* **Verification**:
-  - Sustained continuous capture with 0 corrupted frames over prolonged reception.
-  - Visible RF spectrum with expected Wi-Fi beacon packets or test carriers around 2.4 GHz.
+### Step 11: End-to-End System Validation, Symmetrical Framing & Tuning
+* **Status**: In Progress (Physical Continuity 100% PASS; Gateware Clock/Sync Architecture Refactoring Required)
+* **Pin Mapping Ground Truth (Soldered & Aligned in `microzed_wifisdr.xdc` & `docs/HARDWARE_WIRING.md`)**:
+  - **Forwarded Clock**: ESP32 GPIO 41 -> MicroZed Pin `U18` (MRCC P-side, Bank 34). Status: `LOCKED`.
+  - **Hardware Reset**: ESP32 `EN` -> MicroZed Pin `U13` (`esp_rst_n`). Status: `VERIFIED`.
+  - **Lane 0 (In-phase, Core 0)**:
+    - Bit 0: GPIO 4  -> `T11` (0x0001) [PASS - 100% Verified]
+    - Bit 1: GPIO 5  -> `T10` (0x0002) [PASS - 100% Verified]
+    - Bit 2: GPIO 6  -> `T12` (0x0004) [PASS - 100% Verified]
+    - Bit 3: GPIO 7  -> `U12` (0x0008) [PASS - 100% Verified]
+    - Bit 4: GPIO 15 -> `V12` (0x0010) [PASS - 100% Verified]
+    - Bit 5: GPIO 16 -> `W13` (0x0020) [PASS - 100% Verified]
+    - Bit 6: GPIO 17 -> `T14` (0x0040) [PASS - 100% Verified]
+    - Bit 7: GPIO 18 -> `T15` (0x0080) [PASS - 100% Verified]
+  - **Lane 1 (Quadrature, Core 1)**:
+    - Bit 0: GPIO 3  -> `P14` (0x0100) [PASS - 100% Verified]
+    - Bit 1: GPIO 46 -> `R14` (0x0200) [PASS - 100% Verified]
+    - Bit 2: GPIO 9  -> `Y16` (0x0400) [PASS - 100% Verified]
+    - Bit 3: GPIO 10 -> `Y17` (0x0800) [PASS - 100% Verified]
+    - Bit 4: GPIO 11 -> `W14` (0x1000) [PASS - 100% Verified]
+    - Bit 5: GPIO 12 -> `Y14` (0x2000) [PASS - 100% Verified]
+    - Bit 6: GPIO 13 -> `V15` (0x4000) [PASS - 100% Verified]
+    - Bit 7: GPIO 14 -> `W15` (0x8000) [PASS - 100% Verified]
+* **Verified State & Hardware Fixes Completed**:
+  - `microzed_wifisdr.xdc` and `docs/HARDWARE_WIRING.md` lines 25-48 match 1:1.
+  - MicroZed `/mnt/boot` partition mount fixed in `/etc/fstab` (mapped to real FAT32 `/dev/mmcblk0p1` so bitstreams persist to U-Boot).
+  - ESP32 GPIOs 3..18 RTC contention resolved via `rtc_gpio_deinit()` and Drive 3 configuration in `link_gpio_init()`.
+  - Continuity and 1:1 bit mapping across all 16 bits confirmed 100% PASS via `./scripts/test_bus_wiring.py` (0 shorts, 0 opens).
+* **Comprehensive Vivado Gateware Audit Findings (Blocking Issues)**:
+  1. **Timing Violation at 240 MHz (`WNS = -0.092 ns`)**:
+     - `wifisdr_cdc_fifo.v` calculates `wr_full` combinatorially from `rd_gray_sync2` with fanout to 544 slice registers, failing setup timing in the 4.167 ns clock period.
+  2. **Dual-Core Software Launch Skew vs Joint Preamble**:
+     - `wifisdr_deserializer.v` waits for `{Lane 1, Lane 0} == 16'hA55A` simultaneously. But ESP32 Core 0 and Core 1 launch via FreeRTOS C memory spin-locks, which have a 5-20 CPU cycle launch skew. The 4-sample (12-cycle) preambles do not reliably overlap, so the FPGA never detects frame start.
+  3. **AXI DMA Clock Dependency on External ESP32 Clock**:
+     - `dma/m_axi_s2mm_aclk` and `smc_hp/aclk1` are wired to `wifisdr/m_axis_aclk` (derived from ESP32 GPIO 41). If the ESP32 is reset, unprogrammed, or rebooting, the MMCM loses lock, freezing the S2MM AXI clock and SmartConnect, which hangs Linux DMA operations and causes kernel lockups.
+  4. **Unconnected Stream Backpressure (`m_axis_tready`)**:
+     - `wifisdr_axis_top.v` ignores `m_axis_tready`, violating AXI-Stream flow control.
+* **Next Steps for Fresh Context**:
+  1. **Decouple AXI DMA from ESP32 Clock**: Rewire `dma/m_axi_s2mm_aclk` and `smc_hp` to PS 100 MHz clock (`FCLK_CLK0`) in `create_bd.tcl`.
+  2. **Independent Lane Synchronization in PL**: Give Lane 0 (I) and Lane 1 (Q) independent preamble detectors and small elastic FIFOs so dual-core software launch jitter is absorbed without dropping frames or skewing I/Q.
+  3. **Use Xilinx `xpm_fifo_async`**: Replace hand-rolled CDC FIFO with standard Xilinx macro to close timing cleanly at 240 MHz and cross directly into the 100 MHz PS clock domain.
+  4. **Connect `m_axis_tready`**: Ensure proper flow control and overflow dropping in the PL pipeline.
 
 ---
 

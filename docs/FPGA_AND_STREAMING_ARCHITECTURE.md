@@ -28,60 +28,52 @@ This document records the architectural details of the FPGA Programmable Logic (
 * **MMCM Frequency Synthesis**:
   * VCO Frequency: 1200.000 MHz (`CLKFBOUT_MULT_F = 60.0`, `DIVCLK_DIVIDE = 1`).
   * `CLKOUT0` (240.000 MHz): `DIVIDE = 5.0` (Bus sampling clock).
-  * `CLKOUT1` (120.000 MHz): `DIVIDE = 10` (Core processing and AXI4-Stream clock).
+  * `CLKOUT1` (80.000 MHz): `DIVIDE = 15` (Historical 80 MHz recovered clock).
   * `CLKOUT2` (50.000 MHz): `DIVIDE = 24` (Auxiliary / AXI-Lite clock).
-* **Reset Synchronizer**: An active-high asynchronous reset synchronizer holds the 120 MHz pipeline in reset until the MMCM is locked (`LOCKED == 1`).
-* **AXI DMA Clock Dependency (PG021)**: The AXI DMA S2MM interface clock `m_axi_s2mm_aclk` is connected to `wifisdr/m_axis_aclk` (120 MHz from MMCM). Per Xilinx PG021, the S2MM channel reset (`CR_RESET`) requires active clock cycles on `m_axi_s2mm_aclk` to complete internal state machine reset. When the ESP32 is disconnected (or idle in standby before forwarding the 20 MHz clock), the MMCM reports `UNLOCKED`, `m_axi_s2mm_aclk` is quiescent, and the DMA reset bit remains asserted until the 20 MHz clock starts.
+* **Reset Synchronizer**: An active-high asynchronous reset synchronizer holds the pipeline in reset until the MMCM is locked (`LOCKED == 1`).
+
+### Architectural Vulnerability: AXI DMA S2MM External Clock Dependency
+In earlier revisions, the AXI DMA S2MM interface clock `m_axi_s2mm_aclk` and SmartConnect `aclk1` were wired to `wifisdr/m_axis_aclk` (derived from the ESP32 forwarded clock). 
+* **Failure Mode**: When the ESP32 is unprogrammed, held in reset, or rebooting, the MMCM loses lock, freezing `m_axi_s2mm_aclk`. Per Xilinx PG021, AXI DMA resets require active clock edges on `m_axi_s2mm_aclk`. Quiescence on this clock causes DMA resets and SmartConnect HP0 transactions to hang indefinitely, crashing Linux user space and locking up the kernel.
+* **Target Architecture**: The entire AXI DMA engine (`s_axi_lite_aclk`, `m_axi_sg_aclk`, `m_axi_s2mm_aclk`) and SmartConnect are clocked by the rock-solid on-board 100 MHz PS clock (`FCLK_CLK0`). Stream data crosses from the 240 MHz sampling domain directly into the 100 MHz PS clock domain via an XPM asynchronous FIFO (`xpm_fifo_async`), completely isolating the Zynq HP bus from external clock state.
 
 ---
 
-## 2. Bus Deserializer & CDC FIFO Subsystem
+## 2. Bus Deserializer & Lane Synchronization
 
-```
-  Lane 0 GPIO [7:0] ──► [Double Flop 240M] ──► [Marker Detector] ──► [9-bit CDC FIFO] ──► Lane 0 Byte (120M)
-                                                      │                     ▲
-                                                      ▼                     │
-                                               [Sync Token Gen] ────────────┘
-```
-
-1. **Input Double Synchronizer**:
-   * Physical GPIO lines for Lane 0 (Core 0) and Lane 1 (Core 1) are registered through 2-stage synchronizers (`(* ASYNC_REG = "TRUE" *)`) in the 240 MHz clock domain.
-2. **Marker Detector & Alignment Engine**:
-   * Monitors for the lead sync marker: continuous `0xFF` held for >50 cycles (ESP32 transmits 240 cycles = 1.0 µs).
-   * Detects the falling edge to the `0x00` delimiter.
-   * Emits a 9-bit synchronization token `{1'b1, 8'h00}` into the FIFO.
-   * Establishes the exact 2-cycle sample phase: samples on the stable center of the 2-cycle byte window (`phase == 1'b1`).
-   * Protects against payload data mimicking markers by requiring at least 50 consecutive `0xFF` cycles.
-3. **Asynchronous CDC FIFO (`wifisdr_cdc_fifo`)**:
-   * Uses an 8-entry Gray-coded pointer dual-clock FIFO to transfer bytes from the 240 MHz sampling domain into the 120 MHz core processing domain.
-   * Completely eliminates clock skew, phase misalignment, and sampling jitter between 240 MHz and 120 MHz.
-   * Transmits `{sync_flag, data_byte[7:0]}`: on reading, `sync_flag == 1` asserts `lane_sync` to re-align the depacker state machine, and data bytes assert `lane_valid == 1`.
+### Architectural Vulnerability: Dual-Core Software Launch Skew
+In earlier revisions, the deserializer waited for a joint 16-bit preamble: `{Lane 1, Lane 0} == 16'hA55A` (Core 1 = `0xA5`, Core 0 = `0x5A`) held for 4 samples (12 CPU cycles = 50 ns).
+* **Failure Mode**: ESP32 Core 0 and Core 1 synchronize via FreeRTOS C memory spin-locks before calling assembly transmit kernels. Memory bus arbitration and cache invalidation introduce a 5 to 20 CPU cycle launch skew between the two cores. As a result, Core 0's 12-cycle preamble has already ended before Core 1's preamble arrives. The pins never equal `0xA55A` simultaneously, preventing frame start detection.
+* **Target Architecture**: 
+  1. **Independent Lane Preamble Detectors**: Lane 0 and Lane 1 each detect their own start delimiter independently (e.g. Lane 0 detects `0x5A`, Lane 1 detects `0xA5`).
+  2. **Elastic Deskew Buffers**: Samples from each lane are written into independent elastic FIFOs. The sample pairing engine waits until *both* FIFOs contain valid data, aligning Sample 0 of I with Sample 0 of Q regardless of inter-core launch jitter.
 
 ---
 
-## 3. Sample Depacker & Integrity Verification Engine
+## 3. CDC FIFO & Timing Closure at 240 MHz
+* **Hand-Rolled CDC FIFO Limitation**: The custom behavioral FIFO in `wifisdr_cdc_fifo.v` calculates `wr_full` combinatorially and fans out across 544 slice registers, resulting in negative slack (`WNS = -0.092 ns`) under the 4.167 ns timing budget of the 240 MHz clock domain.
+* **Target Architecture**: Replace with Xilinx Parameterized Macro `xpm_fifo_async` using distributed RAM primitive. XPM automatically handles Gray-code pointer synchronization, full/empty generation with register retiming, and guaranteed timing closure in 7-series PL.
+
+---
+
+## 3. Direct Sample Depacker & Integrity Verification Engine (Option A)
 
 ```
-  Lane 0 Stream ──► [Sync Reset] ──► [Header Parser] ──► [SIMD Depacker] ──► [Trailer & CRC Check]
-                                                              │
-                                                              ▼
-                                                   AXI4-Stream Master
-                                                    {Q[15:0], I[15:0]}
+  16-bit Stream ──► [Sync Reset] ──► [Direct 8-to-16 Sign Extension] ──► AXI4-Stream Master
+                                             │                         {Q[15:0], I[15:0]}
+                                             ▼
+                                     [Sample Counter 0..16383] ──► [TLAST on 16383]
 ```
 
-1. **Frame State Machine**:
-   * `ST_WAIT_SYNC`: Awaits `lane0_sync` pulse from deserializer.
-   * `ST_HEADER`: Ingests 8 bytes (4 bytes Sequence ID + 4 bytes Layout Word). Latches `current_seq`.
-   * `ST_PAYLOAD`: Accumulates 1024 groups of 40 bytes (40,960 bytes total per transmission unit).
-     * Bytes 0..31: Lower 16-bit packed data for 16 IQ sample pairs.
-     * Bytes 32..39: Upper 4-bit nibbles for the 16 IQ pairs.
-     * Each pair is extracted as signed 10-bit I and 10-bit Q, then sign-extended into 16-bit two's complement.
-     * Running 32-bit CRC is accumulated over every received word.
-   * `ST_TRAILER`: Ingests 8 bytes (4 bytes transmitted CRC + 4 bytes End Marker `0x55AA55AA`).
-     * Compares calculated CRC with transmitted CRC.
-     * Sets `stat_crc_mismatch = 0` on match, or `1` on error.
-     * Increments `stat_frame_count`.
-     * Asserts `sample_last` (`m_axis_tlast`) on the final sample of the unit.
+1. **Stream Architecture**:
+   * **Direct 1:1 Mapping**: Every word popped from the FIFO is immediately `{Q[7:0], I[7:0]}`.
+   * Eliminates 40-byte group buffers, bit slicing, and 8-byte padding windows.
+   * Sign-extends 8-bit two's complement into 16-bit:
+     $$I_{\text{out}}[15:0] = \{\{8\{I[7]\}\}, I[7:0]\}$$
+     $$Q_{\text{out}}[15:0] = \{\{8\{Q[7]\}\}, Q[7:0]\}$$
+   * **Exact 64 KiB Packet Boundaries**: `sample_last` (`m_axis_tlast`) asserts synchronously on the 16,384th sample (`sample_cnt == 16383`), matching the AXI DMA S2MM descriptor length perfectly.
+2. **Physical Pin Inspection Register (`0x43C00010`)**:
+   * Register `REG_RAW_PINS` provides live voltage readings of all 16 physical pins (`{Lane 1[7:0], Lane 0[7:0]}`) mapped directly into PS memory space for zero-overhead continuity and short-circuit verification via `wifisdr-ctl --pins`.
 
 ---
 

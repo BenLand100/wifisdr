@@ -7,16 +7,16 @@
 all: build
 
 build:
-	idf.py build
+	./build.sh
 
 flash:
-	idf.py flash
+	./build.sh flash
 
 monitor:
-	idf.py monitor
+	./build.sh monitor
 
 clean:
-	idf.py clean
+	./build.sh clean
 
 fullclean:
-	idf.py fullclean
+	./build.sh fullclean

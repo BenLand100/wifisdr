@@ -134,7 +134,7 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     pthread_create(&cmd_th, NULL, client_cmd_worker, args);
 
     /* Allocate translation buffer for 8-bit unsigned IQ */
-    size_t max_samples = (WIFISDR_PACKET_SIZE - 8) / 2;
+    size_t max_samples = WIFISDR_PACKET_SIZE / 2;
     uint8_t *u8_buf = (uint8_t *)malloc(max_samples);
 
     printf("[rtl_tcp] Streaming IQ samples to client...\n");
@@ -151,21 +151,32 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
             break;
         }
 
-        if (len > 8) {
-            size_t payload_bytes = len - 8;
+        const uint8_t *payload_ptr = buf;
+        size_t payload_bytes = len;
+        if (ctx->ring.is_mock) {
+            if (len > 8) {
+                payload_ptr = buf + 4;
+                payload_bytes = len - 8;
+            } else {
+                payload_bytes = 0;
+            }
+        }
+
+        if (payload_bytes > 0) {
             if (ctx->raw16) {
                 /* Stream raw 16-bit IQ */
-                ssize_t sent = send(client_fd, buf + 4, payload_bytes, MSG_NOSIGNAL);
+                ssize_t sent = send(client_fd, payload_ptr, payload_bytes, MSG_NOSIGNAL);
                 if (sent < 0 && (errno == EPIPE || errno == ECONNRESET)) {
                     dma_ring_release(&ctx->ring);
                     break;
                 }
             } else {
                 /* Convert 16-bit signed IQ to 8-bit unsigned IQ */
-                const int16_t *s16 = (const int16_t *)(buf + 4);
+                const int16_t *s16 = (const int16_t *)payload_ptr;
                 size_t num_s = payload_bytes / 2;
+                if (num_s > max_samples) num_s = max_samples;
                 for (size_t s = 0; s < num_s; s++) {
-                    u8_buf[s] = (uint8_t)(((s16[s] >> 8) + 128) & 0xFF);
+                    u8_buf[s] = (uint8_t)(((s16[s] >> 2) + 128) & 0xFF);
                 }
                 ssize_t sent = send(client_fd, u8_buf, num_s, MSG_NOSIGNAL);
                 if (sent < 0 && (errno == EPIPE || errno == ECONNRESET)) {

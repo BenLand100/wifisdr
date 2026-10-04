@@ -50,6 +50,7 @@ int main(int argc, char *argv[]) {
         {"tone",        no_argument,       0, 't'},
         {"prbs",        no_argument,       0, 'p'},
         {"div",         required_argument, 0, 'd'},
+        {"pins",        no_argument,       0, 'P'},
         {"reset",       no_argument,       0, 'R'},
         {"esp-reset",   no_argument,       0, 1001},
         {"esp-hold",    no_argument,       0, 1002},
@@ -58,9 +59,17 @@ int main(int argc, char *argv[]) {
         {0, 0, 0, 0}
     };
 
-    while ((opt = getopt_long(argc, argv, "slrtpd:Rh", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "slrtpd:PRh", long_opts, NULL)) != -1) {
         switch (opt) {
             case 's': show_status = true; break;
+            case 'P': {
+                uint16_t pins = 0;
+                wifisdr_ctrl_get_pins(&ctrl, &pins);
+                printf("[WiFiSDR] Physical Pins (0x10): 0x%04X (Lane 1: 0x%02X, Lane 0: 0x%02X)\n",
+                       (unsigned)pins, (unsigned)((pins >> 8) & 0xFF), (unsigned)(pins & 0xFF));
+                wifisdr_ctrl_close(&ctrl);
+                return 0;
+            }
             case 'l': mode_to_set = WIFISDR_MODE_LIVE; break;
             case 'r': mode_to_set = WIFISDR_MODE_RAMP; break;
             case 't': mode_to_set = WIFISDR_MODE_CW_TONE; break;
@@ -126,6 +135,8 @@ int main(int argc, char *argv[]) {
         printf(" CRC Status:          %s\n", diag.crc_mismatch ? "ERROR DETECTED" : "OK (All CRCs match)");
         printf(" Active Pattern Mode: %s\n", mode_str);
         printf(" Rate Clock Divider:  %u\n", (unsigned)diag.rate_div);
+        printf(" Physical Pins (0x10): 0x%04X (Lane 1: 0x%02X, Lane 0: 0x%02X)\n",
+               (unsigned)diag.raw_pins, (unsigned)((diag.raw_pins >> 8) & 0xFF), (unsigned)(diag.raw_pins & 0xFF));
         printf(" Frame Counter:       %u frames (%llu bytes)\n",
                (unsigned)diag.frame_count, (unsigned long long)diag.frame_count * WIFISDR_PACKET_SIZE);
         printf(" Sequence ID (Last):  0x%04X\n", (unsigned)diag.sequence_id);

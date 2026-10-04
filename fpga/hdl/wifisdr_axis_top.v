@@ -99,6 +99,7 @@ module wifisdr_axis_top (
         .clk_120m     (clk_120m),
         .reset        (r_rst_120),
         .lane0_byte   (deser_l0_byte),
+        .lane1_byte   (deser_l1_byte),
         .lane0_valid  (deser_l0_valid),
         .lane0_sync   (deser_l0_sync),
         .sample_i     (live_sample_i),

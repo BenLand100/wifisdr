@@ -1,6 +1,6 @@
 // ==============================================================================
-// WiFiSDR Dual-Lane GPIO Bus Deserializer & Marker Detector
-// Uses Gray-coded CDC FIFOs for robust 240 MHz -> 120 MHz domain crossing
+// WiFiSDR Unified 16-Bit Bus Deserializer & Preamble Synchronizer
+// Samples Lane 0 (I) and Lane 1 (Q) jointly with Gray-coded CDC FIFO
 // ==============================================================================
 
 `timescale 1ns / 1ps
@@ -11,278 +11,168 @@ module wifisdr_deserializer (
     input  wire        reset,          // Active-high synchronous reset
 
     // Raw physical pins
-    input  wire [7:0]  lane0_pins,     // Core 0 GPIOs
-    input  wire [7:0]  lane1_pins,     // Core 1 GPIOs
+    input  wire [7:0]  lane0_pins,     // Core 0 GPIOs (Bank 34 J5) - I channel
+    input  wire [7:0]  lane1_pins,     // Core 1 GPIOs (Bank 34 J5) - Q channel
 
     // Aligned byte outputs synchronous to clk_120m
-    output reg  [7:0]  lane0_byte,
-    output reg         lane0_valid,
-    output reg         lane0_sync,
+    output reg  [7:0]  lane0_byte,     // Recovered I byte
+    output reg         lane0_valid,    // I byte valid
+    output reg         lane0_sync,     // Frame start indicator
 
-    output reg  [7:0]  lane1_byte,
-    output reg         lane1_valid,
-    output reg         lane1_sync
+    output reg  [7:0]  lane1_byte,     // Recovered Q byte
+    output reg         lane1_valid,    // Q byte valid
+    output reg         lane1_sync      // Frame start indicator
 );
 
-    // State encoding
-    localparam ST_IDLE      = 2'b00;
-    localparam ST_MARKER    = 2'b01;
-    localparam ST_DELIMITER = 2'b10;
-    localparam ST_ACTIVE    = 2'b11;
+    // State encoding (240 MHz domain)
+    localparam ST_IDLE     = 2'd0;
+    localparam ST_PREAMBLE = 2'd1;
+    localparam ST_PAYLOAD  = 2'd2;
+    localparam ST_TRAILER  = 2'd3;
 
     // -------------------------------------------------------------------------
-    // Lane 0: 240 MHz Synchronizers & Marker Detector
+    // 1. Dual-Rank Synchronizers (240 MHz Clock Domain)
     // -------------------------------------------------------------------------
-    (* ASYNC_REG = "TRUE" *) reg [7:0] r_sync0_l0, r_sync1_l0;
+    (* ASYNC_REG = "TRUE" *) reg [15:0] r_sync0, r_sync1;
+
     always @(posedge clk_240m or posedge reset) begin
         if (reset) begin
-            r_sync0_l0 <= 8'h00;
-            r_sync1_l0 <= 8'h00;
+            r_sync0 <= 16'h0000;
+            r_sync1 <= 16'h0000;
         end else begin
-            r_sync0_l0 <= lane0_pins;
-            r_sync1_l0 <= r_sync0_l0;
+            r_sync0 <= {lane1_pins, lane0_pins};
+            r_sync1 <= r_sync0;
         end
     end
 
-    reg [1:0]  state_l0;
-    reg [7:0]  ff_cnt_l0;
-    reg        phase_l0;
+    // -------------------------------------------------------------------------
+    // 2. Bus Framer & Phase Alignment (240 MHz Clock Domain)
+    // -------------------------------------------------------------------------
+    reg [1:0]  state;
+    reg [1:0]  div3_cnt;
+    reg [15:0] sample_cnt;
+    reg [3:0]  preamble_cnt;
 
-    reg        fifo_wr_en_l0;
-    reg [8:0]  fifo_wr_data_l0;
-    wire       fifo_wr_full_l0;
-
-    wire       fifo_rd_en_l0;
-    wire [8:0] fifo_rd_data_l0;
-    wire       fifo_rd_empty_l0;
+    reg        fifo_wr_en;
+    reg [16:0] fifo_wr_data; // Bit 16 = sync flag, Bits [15:0] = {Q, I}
+    wire       fifo_wr_full;
 
     always @(posedge clk_240m or posedge reset) begin
         if (reset) begin
-            state_l0        <= ST_IDLE;
-            ff_cnt_l0       <= 8'd0;
-            phase_l0        <= 1'b0;
-            fifo_wr_en_l0   <= 1'b0;
-            fifo_wr_data_l0 <= 9'd0;
+            state        <= ST_IDLE;
+            div3_cnt     <= 2'd0;
+            sample_cnt   <= 16'd0;
+            preamble_cnt <= 4'd0;
+            fifo_wr_en   <= 1'b0;
+            fifo_wr_data <= 17'd0;
         end else begin
-            fifo_wr_en_l0 <= 1'b0;
+            fifo_wr_en <= 1'b0;
 
-            case (state_l0)
+            case (state)
                 ST_IDLE: begin
-                    if (r_sync1_l0 == 8'hFF) begin
-                        ff_cnt_l0 <= 8'd1;
-                        state_l0  <= ST_MARKER;
+                    div3_cnt   <= 2'd0;
+                    sample_cnt <= 16'd0;
+                    if (r_sync1 == 16'hA55A) begin
+                        preamble_cnt <= 4'd1;
+                        state        <= ST_PREAMBLE;
                     end
                 end
 
-                ST_MARKER: begin
-                    if (r_sync1_l0 == 8'hFF) begin
-                        if (ff_cnt_l0 < 8'd250)
-                            ff_cnt_l0 <= ff_cnt_l0 + 1'b1;
-                    end else if (r_sync1_l0 == 8'h00 && ff_cnt_l0 > 8'd50) begin
-                        // Falling edge of marker: emit sync token into FIFO
-                        fifo_wr_en_l0   <= 1'b1;
-                        fifo_wr_data_l0 <= {1'b1, 8'h00}; // Bit 8 = sync
-                        ff_cnt_l0       <= 8'd0;
-                        state_l0        <= ST_DELIMITER;
+                ST_PREAMBLE: begin
+                    if (r_sync1 == 16'hA55A) begin
+                        if (preamble_cnt < 4'd15)
+                            preamble_cnt <= preamble_cnt + 1'b1;
                     end else begin
-                        state_l0 <= ST_IDLE;
+                        // Transition out of preamble: Sample 0 begins on this cycle
+                        if (preamble_cnt >= 4'd2) begin
+                            // Emit frame sync token to 80 MHz domain
+                            fifo_wr_en   <= 1'b1;
+                            fifo_wr_data <= {1'b1, 16'h0000};
+                            div3_cnt     <= 2'd0;
+                            sample_cnt   <= 16'd0;
+                            state        <= ST_PAYLOAD;
+                        end else begin
+                            state <= ST_IDLE;
+                        end
                     end
                 end
 
-                ST_DELIMITER: begin
-                    // Skip remaining cycle of 0x00 delimiter, prepare phase for Byte 0
-                    phase_l0  <= 1'b0;
-                    ff_cnt_l0 <= 8'd0;
-                    state_l0  <= ST_ACTIVE;
-                end
-
-                ST_ACTIVE: begin
-                    phase_l0 <= ~phase_l0;
-                    if (phase_l0 == 1'b1) begin
-                        // Sample stable center of 2-cycle byte window
-                        fifo_wr_en_l0   <= 1'b1;
-                        fifo_wr_data_l0 <= {1'b0, r_sync1_l0};
-                    end
-
-                    // Only declare marker if 0xFF is held for >50 consecutive cycles
-                    if (r_sync1_l0 == 8'hFF) begin
-                        if (ff_cnt_l0 < 8'd250)
-                            ff_cnt_l0 <= ff_cnt_l0 + 1'b1;
-                        if (ff_cnt_l0 > 8'd50)
-                            state_l0 <= ST_MARKER;
+                ST_PAYLOAD: begin
+                    if (div3_cnt == 2'd2) begin
+                        div3_cnt <= 2'd0;
                     end else begin
-                        ff_cnt_l0 <= 8'd0;
+                        div3_cnt <= div3_cnt + 1'b1;
+                    end
+
+                    // Sample at center of 3-cycle sample window (4.17 ns after edge, 4.17 ns before next edge)
+                    if (div3_cnt == 2'd1) begin
+                        fifo_wr_en   <= 1'b1;
+                        fifo_wr_data <= {1'b0, r_sync1}; // {Q[7:0], I[7:0]}
+                        if (sample_cnt == 16'd16383) begin
+                            state <= ST_TRAILER;
+                        end else begin
+                            sample_cnt <= sample_cnt + 1'b1;
+                        end
                     end
                 end
 
-                default: state_l0 <= ST_IDLE;
+                ST_TRAILER: begin
+                    // Absorb trailer (0x55AA) and return to IDLE
+                    if (sample_cnt == 16'd16395) begin
+                        state <= ST_IDLE;
+                    end else begin
+                        sample_cnt <= sample_cnt + 1'b1;
+                    end
+                end
+
+                default: state <= ST_IDLE;
             endcase
         end
     end
 
-    // Lane 0 CDC FIFO instance
+    // -------------------------------------------------------------------------
+    // 3. Unified 17-Bit CDC FIFO (240 MHz -> 120 MHz)
+    // -------------------------------------------------------------------------
+    wire        fifo_rd_en;
+    wire [16:0] fifo_rd_data;
+    wire        fifo_rd_empty;
+
     wifisdr_cdc_fifo #(
-        .DATA_WIDTH(9),
-        .ADDR_WIDTH(3)
-    ) fifo_l0_inst (
+        .DATA_WIDTH(17),
+        .ADDR_WIDTH(5)  // Depth = 32 entries
+    ) fifo_inst (
         .wr_clk   (clk_240m),
         .wr_rst   (reset),
-        .wr_en    (fifo_wr_en_l0),
-        .wr_data  (fifo_wr_data_l0),
-        .wr_full  (fifo_wr_full_l0),
+        .wr_en    (fifo_wr_en),
+        .wr_data  (fifo_wr_data),
+        .wr_full  (fifo_wr_full),
         .rd_clk   (clk_120m),
         .rd_rst   (reset),
-        .rd_en    (fifo_rd_en_l0),
-        .rd_data  (fifo_rd_data_l0),
-        .rd_empty (fifo_rd_empty_l0)
+        .rd_en    (fifo_rd_en),
+        .rd_data  (fifo_rd_data),
+        .rd_empty (fifo_rd_empty)
     );
 
-    assign fifo_rd_en_l0 = ~fifo_rd_empty_l0;
+    assign fifo_rd_en = ~fifo_rd_empty;
 
-    always @(posedge clk_240m) begin
-        if (fifo_wr_en_l0 && fifo_wr_full_l0) begin
-            $display("[DESER] WARNING: FIFO FULL, DROPPED BYTE!");
-        end
-    end
-
+    // -------------------------------------------------------------------------
+    // 4. Output Registers (120 MHz Processing Domain)
+    // -------------------------------------------------------------------------
     always @(posedge clk_120m or posedge reset) begin
         if (reset) begin
             lane0_byte  <= 8'h00;
             lane0_valid <= 1'b0;
             lane0_sync  <= 1'b0;
-        end else begin
-            if (~fifo_rd_empty_l0) begin
-                lane0_byte  <= fifo_rd_data_l0[7:0];
-                lane0_sync  <= fifo_rd_data_l0[8];
-                lane0_valid <= ~fifo_rd_data_l0[8];
-            end else begin
-                lane0_byte  <= 8'h00;
-                lane0_valid <= 1'b0;
-                lane0_sync  <= 1'b0;
-            end
-        end
-    end
-
-    // -------------------------------------------------------------------------
-    // Lane 1: 240 MHz Synchronizers & Marker Detector
-    // -------------------------------------------------------------------------
-    (* ASYNC_REG = "TRUE" *) reg [7:0] r_sync0_l1, r_sync1_l1;
-    always @(posedge clk_240m or posedge reset) begin
-        if (reset) begin
-            r_sync0_l1 <= 8'h00;
-            r_sync1_l1 <= 8'h00;
-        end else begin
-            r_sync0_l1 <= lane1_pins;
-            r_sync1_l1 <= r_sync0_l1;
-        end
-    end
-
-    reg [1:0]  state_l1;
-    reg [7:0]  ff_cnt_l1;
-    reg        phase_l1;
-
-    reg        fifo_wr_en_l1;
-    reg [8:0]  fifo_wr_data_l1;
-    wire       fifo_wr_full_l1;
-
-    wire       fifo_rd_en_l1;
-    wire [8:0] fifo_rd_data_l1;
-    wire       fifo_rd_empty_l1;
-
-    always @(posedge clk_240m or posedge reset) begin
-        if (reset) begin
-            state_l1        <= ST_IDLE;
-            ff_cnt_l1       <= 8'd0;
-            phase_l1        <= 1'b0;
-            fifo_wr_en_l1   <= 1'b0;
-            fifo_wr_data_l1 <= 9'd0;
-        end else begin
-            fifo_wr_en_l1 <= 1'b0;
-
-            case (state_l1)
-                ST_IDLE: begin
-                    if (r_sync1_l1 == 8'hFF) begin
-                        ff_cnt_l1 <= 8'd1;
-                        state_l1  <= ST_MARKER;
-                    end
-                end
-
-                ST_MARKER: begin
-                    if (r_sync1_l1 == 8'hFF) begin
-                        if (ff_cnt_l1 < 8'd250)
-                            ff_cnt_l1 <= ff_cnt_l1 + 1'b1;
-                    end else if (r_sync1_l1 == 8'h00 && ff_cnt_l1 > 8'd50) begin
-                        fifo_wr_en_l1   <= 1'b1;
-                        fifo_wr_data_l1 <= {1'b1, 8'h00};
-                        ff_cnt_l1       <= 8'd0;
-                        state_l1        <= ST_DELIMITER;
-                    end else begin
-                        state_l1 <= ST_IDLE;
-                    end
-                end
-
-                ST_DELIMITER: begin
-                    phase_l1  <= 1'b0;
-                    ff_cnt_l1 <= 8'd0;
-                    state_l1  <= ST_ACTIVE;
-                end
-
-                ST_ACTIVE: begin
-                    phase_l1 <= ~phase_l1;
-                    if (phase_l1 == 1'b1) begin
-                        fifo_wr_en_l1   <= 1'b1;
-                        fifo_wr_data_l1 <= {1'b0, r_sync1_l1};
-                    end
-
-                    if (r_sync1_l1 == 8'hFF) begin
-                        if (ff_cnt_l1 < 8'd250)
-                            ff_cnt_l1 <= ff_cnt_l1 + 1'b1;
-                        if (ff_cnt_l1 > 8'd50)
-                            state_l1 <= ST_MARKER;
-                    end else begin
-                        ff_cnt_l1 <= 8'd0;
-                    end
-                end
-
-                default: state_l1 <= ST_IDLE;
-            endcase
-        end
-    end
-
-    // Lane 1 CDC FIFO instance
-    wifisdr_cdc_fifo #(
-        .DATA_WIDTH(9),
-        .ADDR_WIDTH(3)
-    ) fifo_l1_inst (
-        .wr_clk   (clk_240m),
-        .wr_rst   (reset),
-        .wr_en    (fifo_wr_en_l1),
-        .wr_data  (fifo_wr_data_l1),
-        .wr_full  (fifo_wr_full_l1),
-        .rd_clk   (clk_120m),
-        .rd_rst   (reset),
-        .rd_en    (fifo_rd_en_l1),
-        .rd_data  (fifo_rd_data_l1),
-        .rd_empty (fifo_rd_empty_l1)
-    );
-
-    assign fifo_rd_en_l1 = ~fifo_rd_empty_l1;
-
-    always @(posedge clk_120m or posedge reset) begin
-        if (reset) begin
             lane1_byte  <= 8'h00;
             lane1_valid <= 1'b0;
             lane1_sync  <= 1'b0;
         end else begin
-            if (~fifo_rd_empty_l1) begin
-                lane1_byte  <= fifo_rd_data_l1[7:0];
-                lane1_sync  <= fifo_rd_data_l1[8];
-                lane1_valid <= ~fifo_rd_data_l1[8];
-            end else begin
-                lane1_byte  <= 8'h00;
-                lane1_valid <= 1'b0;
-                lane1_sync  <= 1'b0;
-            end
+            lane0_valid <= fifo_rd_en & ~fifo_rd_data[16];
+            lane1_valid <= fifo_rd_en & ~fifo_rd_data[16];
+            lane0_sync  <= fifo_rd_en &  fifo_rd_data[16];
+            lane1_sync  <= fifo_rd_en &  fifo_rd_data[16];
+            lane0_byte  <= fifo_rd_data[7:0];   // I sample
+            lane1_byte  <= fifo_rd_data[15:8];  // Q sample
         end
     end
 

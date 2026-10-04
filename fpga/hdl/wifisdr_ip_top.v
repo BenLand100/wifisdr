@@ -17,7 +17,7 @@ module wifisdr_ip_top (
     // AXI-Lite Control Slave Interface (Clocked by PS FCLK, e.g., 100 MHz)
     input  wire        s_axi_aclk,
     input  wire        s_axi_aresetn,
-    input  wire [3:0]  s_axi_awaddr,
+    input  wire [4:0]  s_axi_awaddr,
     input  wire [2:0]  s_axi_awprot,
     input  wire        s_axi_awvalid,
     output wire        s_axi_awready,
@@ -28,7 +28,7 @@ module wifisdr_ip_top (
     output wire [1:0]  s_axi_bresp,
     output wire        s_axi_bvalid,
     input  wire        s_axi_bready,
-    input  wire [3:0]  s_axi_araddr,
+    input  wire [4:0]  s_axi_araddr,
     input  wire [2:0]  s_axi_arprot,
     input  wire        s_axi_arvalid,
     output wire        s_axi_arready,
@@ -104,7 +104,8 @@ module wifisdr_ip_top (
         .stat_crc_mismatch (stat_crc_mismatch),
         .stat_frame_active (stat_frame_active),
         .stat_frame_count  (stat_frame_count),
-        .stat_current_seq  (stat_current_seq)
+        .stat_current_seq  (stat_current_seq),
+        .raw_pins          ({lane1_data, lane0_data})
     );
 
     // -------------------------------------------------------------------------

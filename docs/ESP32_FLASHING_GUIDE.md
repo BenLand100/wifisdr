@@ -27,10 +27,9 @@ The ESP32-S3 first-stage ROM bootloader requires an Espressif second-stage bootl
 
 ### Building from Source:
 ```bash
-source /usr/share/esp-idf/export.sh
-cd esp32
-idf.py build
+./esp32/build.sh
 ```
+*(The `build.sh` script automatically detects `idf.py` or exports `/usr/share/esp-idf/export.sh` if needed.)*
 
 ### Build Artifacts:
 * `build/bootloader/bootloader.bin`: Second-stage bootloader (flashed at `0x00000`).

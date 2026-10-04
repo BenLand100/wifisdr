@@ -9,47 +9,63 @@
 extern "C" {
 #endif
 
-/*
- * Memory mapping of four 64 KiB rotating SRAM capture buffers:
- *   Bank 0: 0x3FCB0000 - 0x3FCBFFFF (Core 0)
- *   Bank 1: 0x3FCC0000 - 0x3FCCFFFF (Core 1)
- *   Bank 2: 0x3FCD0000 - 0x3FCDFFFF (Core 0)
- *   Bank 3: 0x3FCE0000 - 0x3FCEFFFF (Core 1)
- */
-#define CAPTURE_BANK0_ADDR    0x3FCB0000u
-#define CAPTURE_BANK1_ADDR    0x3FCC0000u
-#define CAPTURE_BANK2_ADDR    0x3FCD0000u
-#define CAPTURE_BANK3_ADDR    0x3FCE0000u
+#define SAMPLES_PER_FRAME     16384u
+
+typedef enum {
+    CAPTURE_MODE_STANDBY     = 0,
+    CAPTURE_MODE_LIVE_RADIO  = 1,
+    CAPTURE_MODE_WALK_PINS   = 2,
+    CAPTURE_MODE_RAW_COUNTER = 3,
+    CAPTURE_MODE_FRAMED_RAMP = 4,
+} capture_mode_t;
 
 typedef struct {
     uint32_t bank_addr;
     uint32_t sequence_id;
     uint32_t sample_count;
     uint32_t bank_index;
+    uint32_t crc;
 } tx_descriptor_t;
 
 /**
- * @brief Initialize the hardware sample dump engine registers.
+ * @brief Initialize capture buffers and dual-core synchronizers.
  */
 void capture_init(void);
 
 /**
- * @brief Start the continuous baseband ADC dump stream.
+ * @brief Set capture / streaming operational mode.
+ */
+void capture_set_mode(capture_mode_t mode);
+
+/**
+ * @brief Get current operational mode.
+ */
+capture_mode_t capture_get_mode(void);
+
+/**
+ * @brief Directly set physical 16-bit GPIO output lines.
+ * Bit 0..7  -> Lane 0 (Core 0)
+ * Bit 8..15 -> Lane 1 (Core 1)
+ */
+void capture_set_pins(uint16_t pin_val);
+
+/**
+ * @brief Start continuous streaming in current mode.
  */
 void capture_start(void);
 
 /**
- * @brief Stop the baseband ADC dump stream.
+ * @brief Stop streaming / return to standby.
  */
 void capture_stop(void);
 
 /**
- * @brief Core 0 transmit and capture loop (servicing Banks 0 & 2 on Lane 0).
+ * @brief Core 0 transmit and capture loop (Lane 0 / In-phase).
  */
 void capture_core0_run(void);
 
 /**
- * @brief Core 1 transmit and capture loop (servicing Banks 1 & 3 on Lane 1).
+ * @brief Core 1 transmit and capture loop (Lane 1 / Quadrature).
  */
 void capture_core1_run(void);
 

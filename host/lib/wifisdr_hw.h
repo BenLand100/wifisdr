@@ -36,16 +36,15 @@ extern "C" {
 
 #define WIFISDR_SIMD_UNITS_PER_FRAME 1024U
 #define WIFISDR_SAMPLES_PER_UNIT    16U
-#define WIFISDR_BYTES_PER_SAMPLE    2U             /* 1 Byte I + 1 Byte Q */
+#define WIFISDR_BYTES_PER_SAMPLE    4U             /* 2 Bytes I (16-bit) + 2 Bytes Q (16-bit) */
+#define WIFISDR_SAMPLES_PER_FRAME   (WIFISDR_SIMD_UNITS_PER_FRAME * WIFISDR_SAMPLES_PER_UNIT) /* 16384 */
 
 /* Frame size:
- *   1 Header Word (4 bytes)
- *   1024 Units * 16 IQ pairs (40,960 bytes raw unpacked or 32,768 bytes IQ payload)
- *   1 CRC-32 Word (4 bytes)
- * Total DMA packet size = 40,960 bytes
+ *   16,384 samples * 4 bytes ({Q[15:0], I[15:0]})
+ * Total DMA packet size = 65,536 bytes (64 KiB)
  */
-#define WIFISDR_PACKET_SIZE         40960U
-#define WIFISDR_DEFAULT_NUM_DESCS   512U           /* 512 * 40,960 B = 20.97 MB buffer */
+#define WIFISDR_PACKET_SIZE         65536U
+#define WIFISDR_DEFAULT_NUM_DESCS   512U           /* 512 * 65,536 B = 33.55 MB buffer */
 
 /* =============================================================================
  * WiFiSDR Control Registers (0x43C00000)
@@ -55,6 +54,7 @@ extern "C" {
 #define WIFISDR_REG_SR              0x04U  /* Status Register */
 #define WIFISDR_REG_FRAME_CNT       0x08U  /* Frame Counter */
 #define WIFISDR_REG_SEQ_ID          0x0CU  /* Sequence ID of Last Frame */
+#define WIFISDR_REG_RAW_PINS        0x10U  /* Live 16-Bit Pin Register {Lane1, Lane0} */
 
 /* Control Register Bits */
 #define WIFISDR_CR_TEST_MODE_EN     (1U << 0)

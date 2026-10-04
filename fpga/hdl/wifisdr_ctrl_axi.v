@@ -18,7 +18,7 @@
 
 module wifisdr_ctrl_axi #(
     parameter integer C_S_AXI_DATA_WIDTH = 32,
-    parameter integer C_S_AXI_ADDR_WIDTH = 4
+    parameter integer C_S_AXI_ADDR_WIDTH = 5
 )(
     // AXI-Lite Slave Interface
     input  wire                              s_axi_aclk,
@@ -55,7 +55,8 @@ module wifisdr_ctrl_axi #(
     input  wire                              stat_crc_mismatch,
     input  wire                              stat_frame_active,
     input  wire [31:0]                       stat_frame_count,
-    input  wire [31:0]                       stat_current_seq
+    input  wire [31:0]                       stat_current_seq,
+    input  wire [15:0]                       raw_pins
 );
 
     // Register 0 (Control)
@@ -114,6 +115,7 @@ module wifisdr_ctrl_axi #(
     (* ASYNC_REG = "TRUE" *) reg r_frame_active_d1, r_frame_active_d2;
     (* ASYNC_REG = "TRUE" *) reg [31:0] r_frame_count_d1, r_frame_count_d2;
     (* ASYNC_REG = "TRUE" *) reg [31:0] r_current_seq_d1, r_current_seq_d2;
+    (* ASYNC_REG = "TRUE" *) reg [15:0] r_raw_pins_d1, r_raw_pins_d2;
 
     always @(posedge s_axi_aclk) begin
         r_pll_locked_d1   <= stat_pll_locked;
@@ -126,6 +128,8 @@ module wifisdr_ctrl_axi #(
         r_frame_count_d2  <= r_frame_count_d1;
         r_current_seq_d1  <= stat_current_seq;
         r_current_seq_d2  <= r_current_seq_d1;
+        r_raw_pins_d1     <= raw_pins;
+        r_raw_pins_d2     <= r_raw_pins_d1;
     end
 
     // Read transaction handling
@@ -141,11 +145,13 @@ module wifisdr_ctrl_axi #(
                 s_axi_rvalid  <= 1'b1;
                 s_axi_rresp   <= 2'b00;
 
-                case (s_axi_araddr[3:2])
-                    2'b00: s_axi_rdata <= reg_ctrl;
-                    2'b01: s_axi_rdata <= {29'd0, r_frame_active_d2, r_crc_mismatch_d2, r_pll_locked_d2};
-                    2'b10: s_axi_rdata <= r_frame_count_d2;
-                    2'b11: s_axi_rdata <= r_current_seq_d2;
+                case (s_axi_araddr[4:2])
+                    3'b000: s_axi_rdata <= reg_ctrl;
+                    3'b001: s_axi_rdata <= {29'd0, r_frame_active_d2, r_crc_mismatch_d2, r_pll_locked_d2};
+                    3'b010: s_axi_rdata <= r_frame_count_d2;
+                    3'b011: s_axi_rdata <= r_current_seq_d2;
+                    3'b100: s_axi_rdata <= {16'h0000, r_raw_pins_d2}; // 0x10: Raw GPIO pins
+                    default: s_axi_rdata <= 32'd0;
                 endcase
             end else begin
                 s_axi_arready <= 1'b0;

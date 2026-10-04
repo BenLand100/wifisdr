@@ -12,28 +12,46 @@ import subprocess
 
 DEFAULT_PORT = "/dev/ttyUSB0"
 DEFAULT_BAUD = 115200
+DEFAULT_IP = "192.168.1.217"
+
+def run_ssh_cmd(cmd, ip=DEFAULT_IP, timeout=10.0):
+    try:
+        res = subprocess.run([
+            "sshpass", "-p", "root", "ssh", "-F", "/dev/null",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "ConnectTimeout=2",
+            f"root@{ip}", cmd
+        ], capture_output=True, text=True, timeout=timeout)
+        if res.stdout:
+            print(res.stdout, end="")
+        if res.returncode == 0:
+            return 0
+    except Exception:
+        pass
+    return None
 
 def run_serial_cmd(cmd, port=DEFAULT_PORT, timeout=5.0):
     s = serial.Serial(port, DEFAULT_BAUD, timeout=1.0)
     try:
         # Clear out any stale input or interrupt running program
         s.write(b"\x03\n")
-        time.sleep(0.1)
-        buf = s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
+        time.sleep(0.2)
+        buf = s.read(s.in_waiting or 2048).decode("utf-8", errors="replace")
 
-        # Check if we need to log in
-        if "login:" in buf or not ("# " in buf):
-            s.write(b"\n")
-            time.sleep(0.2)
-            buf += s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
+        # Robust login loop until shell prompt '# ' is achieved
+        for attempt in range(10):
+            if "# " in buf:
+                break
             if "login:" in buf:
                 s.write(b"root\n")
-                time.sleep(0.3)
-                buf += s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
-            if "Password:" in buf:
+                time.sleep(0.5)
+            elif "Password:" in buf:
                 s.write(b"root\n")
+                time.sleep(0.5)
+            else:
+                s.write(b"\n")
                 time.sleep(0.3)
-                buf += s.read(s.in_waiting or 1024).decode("utf-8", errors="replace")
+            buf = s.read(s.in_waiting or 2048).decode("utf-8", errors="replace")
 
         # Now send the actual command
         s.reset_input_buffer()
@@ -76,7 +94,9 @@ def main():
 
     args = parser.parse_args()
     cmd = " ".join(args.command)
-    code = run_serial_cmd(cmd, port=args.port, timeout=args.timeout)
+    code = run_ssh_cmd(cmd, timeout=args.timeout)
+    if code is None:
+        code = run_serial_cmd(cmd, port=args.port, timeout=args.timeout)
     sys.exit(code)
 
 if __name__ == "__main__":

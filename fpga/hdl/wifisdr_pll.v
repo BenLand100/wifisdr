@@ -64,7 +64,7 @@ module wifisdr_pll #(
         .CLKOUT0_DIVIDE_F(5.000),     // 240 MHz
         .CLKOUT0_PHASE(0.000),
         .CLKOUT0_DUTY_CYCLE(0.500),
-        .CLKOUT1_DIVIDE(10),          // 120 MHz
+        .CLKOUT1_DIVIDE(15),          // 80 MHz (1200 / 15)
         .CLKOUT1_PHASE(0.000),
         .CLKOUT1_DUTY_CYCLE(0.500),
         .CLKOUT2_DIVIDE(24),          // 50 MHz

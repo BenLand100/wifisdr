@@ -61,6 +61,12 @@ static inline uint32_t link_encode_layout(uint32_t first, uint32_t count, uint32
            ((LINK_VERSION & 0x3u) << LAYOUT_VERSION_SHIFT);
 }
 
+void link_gpio_init(void);
+void link_gpio_set_mode(bool dedicated);
+void link_gpio_write_all(uint16_t pin_word);
+void link_gpio_write_lane0(uint8_t val);
+void link_gpio_write_lane1(uint8_t val);
+
 #ifdef __cplusplus
 }
 #endif
