@@ -337,7 +337,55 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
-### Step 12 (Stretch Goal): PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
+### Step 12: Dual-Lane Concurrent Overlapping Transmission for Full 80 MHz Bandwidth (80 MSPS / 320 MB/s)
+* **Status**: Completed
+* **Goal**: Enable overlapping 2-lane transmission paced at the $192\ \mu\text{s}$ ($46,080$ cycle) unit boundary to achieve full **80 MSPS complex rate (80 MHz RF bandwidth, 320 MB/s into DDR3 DRAM)** while preserving the $20\ \mu\text{s}$ idle window per core for serial command polling.
+* **Key Tasks**:
+  - Firmware Cadence Handoff (`esp32/main/capture.c`):
+    - Implemented overlapping dual-core streaming paced at 46,080 cycles ($192\ \mu\text{s}$) with CCOUNT barrier synchronization.
+    - Preserved $20\ \mu\text{s}$ ($4,800$ cycles) idle window per core for non-blocking serial command polling.
+  - Gateware Reset & Timing Hardening:
+    - Separated MMCM PLL reset (`pll_rst`) from datapath flush (`pipe_rst`), keeping the MMCM locked and preserving calibrated 190-step sampling eye offset across resets.
+    - Updated `reorder.v` with single-cycle desync recovery (`resync = any_present && (|behind) && !(|near)`).
+  - Host Tool Hardening:
+    - Added exclusive non-blocking `flock` on `/var/run/wifisdr_dma.lock` in `wifisdr_capture.c`.
+    - Tuned serial and SSH timeouts in execution scripts.
+* **Artifacts**:
+  - `esp32/main/capture.c`
+  - `fpga/hdl/wifisdr_ip_top.v`
+  - `fpga/hdl/wifisdr_axis_top.v`
+  - `fpga/hdl/reorder.v`
+  - `host/cli/wifisdr_capture.c`
+  - `scripts/wifisdr_deskew.py`
+* **Verification**:
+  - `wifisdr-capture` verified sustained streaming at **80.02 - 80.09 MSPS** (305.25 - 305.52 MB/s payload, 320 MB/s raw DMA) into PS DDR3 DRAM.
+  - Zero dropped frames, zero reorder loss/discards, zero FIFO overflows, and zero link framing errors across 25,000 frames (1.56 GB).
+  - ESP32-S3 serial command interface tested concurrently with live 80 MSPS streaming (`PING` -> `PONG`, `STATUS` responsive).
+
+---
+
+### Step 13: Hardware RF Synthesizer Tuning (`FREQ`) & Analog Front-End Gain (`GAIN`)
+* **Status**: Pending
+* **Goal**: Implement physical register writes for the ESP32-S3 Wi-Fi transceiver's LC VCO frequency synthesizer and LNA/VGA analog gain stages to replace the simulated stubs in `esp32/main/radio.c`.
+* **Key Tasks**:
+  - Map physical RF synthesizer and capacitor-bank registers in the Wi-Fi baseband/modem.
+  - Implement actual capacitor sweep to find true VCO lock window across 2.4 GHz ISM (channels 1-14) and extended 1.84 - 2.79 GHz reach (with 5/6 LO conversion mode).
+  - Map physical RF front-end attenuation/gain registers (LNA, VGA, mixer bias).
+  - Out-of-band Retune Coordination:
+    - When a `FREQ` command arrives, temporarily pause the AXI DMA streaming loop for ~1-2 ms.
+    - Execute PLL synthesizer reprogramming and capacitor sweep.
+    - Verify PLL lock, then resume gapless 80 MSPS streaming.
+* **Artifacts**:
+  - `esp32/main/radio.c`
+  - `esp32/main/radio.h`
+  - `docs/ESP32S3_RADIO_SDR.md`
+* **Verification**:
+  - Spectrum analyzer / SDR test transmitter verifies LO tuning moves to commanded frequencies.
+  - `rtl_tcp_server` client (e.g. SDR++) successfully tunes frequencies and receives RF signals.
+
+---
+
+### Step 14 (Stretch Goal): PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
 * **Goal**: Implement digital down-conversion and decimation filters directly in the Zynq PL to downsample the 80 MSPS wideband stream into narrowband channels (e.g. 10 MSPS, 5 MSPS, 2.5 MSPS, 1 MSPS, 250 ksps) with high SNR and reduced network throughput.
 * **Key Tasks**:
   - Programmable NCO (Direct Digital Synthesizer) & complex multiplier in PL for fine frequency shifting within the 80 MHz capture window.

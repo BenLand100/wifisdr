@@ -16,9 +16,10 @@ DEFAULT_IP = "192.168.1.217"
 
 import shutil
 
-def run_ssh_cmd(cmd, ip=DEFAULT_IP, timeout=10.0):
+def run_ssh_cmd(cmd, ip=DEFAULT_IP, timeout=60.0):
     try:
         ssh_bin = ["sshpass", "-p", "root", "ssh"] if shutil.which("sshpass") else ["ssh"]
+        timeout_arg = None if (timeout is not None and timeout <= 0) else timeout
         res = subprocess.run(ssh_bin + [
             "-F", "/dev/null",
             "-o", "IgnoreUnknown=WarnWeakCrypto",
@@ -26,15 +27,18 @@ def run_ssh_cmd(cmd, ip=DEFAULT_IP, timeout=10.0):
             "-o", "StrictHostKeyChecking=no",
             "-o", "ConnectTimeout=2",
             f"root@{ip}", cmd
-        ], capture_output=True, text=True, timeout=timeout)
+        ], capture_output=True, text=True, timeout=timeout_arg)
         if res.returncode == 255:
-            # Connection failed / unreachable / timed out; fall back to serial
+            # Connection failed / unreachable; fall back to serial
             return None
         if res.stdout:
             print(res.stdout, end="")
         if res.stderr:
             print(res.stderr, file=sys.stderr, end="")
         return res.returncode
+    except subprocess.TimeoutExpired:
+        print(f"Error: Command timed out after {timeout}s over SSH", file=sys.stderr)
+        return 124
     except Exception:
         pass
     return None
@@ -42,16 +46,18 @@ def run_ssh_cmd(cmd, ip=DEFAULT_IP, timeout=10.0):
 def run_serial_cmd(cmd, port=DEFAULT_PORT, timeout=5.0):
     s = serial.Serial(port, DEFAULT_BAUD, timeout=1.0)
     try:
-        # Clear out any stale input or interrupt running program
-        s.write(b"\x03\n")
+        # Read buffer first before sending interrupt
         time.sleep(0.2)
         buf = s.read(s.in_waiting or 2048).decode("utf-8", errors="replace")
 
         # Robust login loop until shell prompt '# ' is achieved
-        for attempt in range(10):
+        for attempt in range(15):
             if "# " in buf:
                 break
-            if "login:" in buf:
+            if "zynq-uboot>" in buf or "MicroZed>" in buf or "Hit any key" in buf or "U-Boot" in buf:
+                s.write(b"run uenvcmd\n")
+                time.sleep(8.0)
+            elif "login:" in buf:
                 s.write(b"root\n")
                 time.sleep(0.5)
             elif "Password:" in buf:
@@ -59,7 +65,7 @@ def run_serial_cmd(cmd, port=DEFAULT_PORT, timeout=5.0):
                 time.sleep(0.5)
             else:
                 s.write(b"\n")
-                time.sleep(0.3)
+                time.sleep(0.5)
             buf = s.read(s.in_waiting or 2048).decode("utf-8", errors="replace")
 
         # Now send the actual command
@@ -98,11 +104,17 @@ def run_serial_cmd(cmd, port=DEFAULT_PORT, timeout=5.0):
 def main():
     parser = argparse.ArgumentParser(description="WiFiSDR MicroZed Remote Execution")
     parser.add_argument("-p", "--port", default=DEFAULT_PORT, help="Serial port (default: /dev/ttyUSB0)")
-    parser.add_argument("-t", "--timeout", type=float, default=10.0, help="Command timeout in seconds")
-    parser.add_argument("command", nargs="+", help="Command to run on MicroZed")
+    parser.add_argument("-t", "--timeout", type=float, default=60.0, help="Command timeout in seconds (0 for no timeout, default 60.0)")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="Command to run on MicroZed")
 
     args = parser.parse_args()
-    cmd = " ".join(args.command)
+    if not args.command:
+        parser.print_help()
+        sys.exit(1)
+    cmd_list = args.command
+    if cmd_list and cmd_list[0] == "--":
+        cmd_list = cmd_list[1:]
+    cmd = " ".join(cmd_list)
     code = run_ssh_cmd(cmd, timeout=args.timeout)
     if code is None:
         code = run_serial_cmd(cmd, port=args.port, timeout=args.timeout)

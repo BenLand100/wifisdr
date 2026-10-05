@@ -30,6 +30,9 @@
 
 /* Streaming, Mode, and Sequence state */
 static volatile bool s_streaming_active = false;
+static volatile bool s_start_requested = false;
+static volatile bool s_core1_arm = false;
+static volatile bool s_core1_ready = false;
 static volatile capture_mode_t s_capture_mode = CAPTURE_MODE_FRAMED_RAMP;
 static volatile uint16_t s_static_pin_val = 0;
 static volatile uint32_t s_global_seq = 0;
@@ -58,11 +61,25 @@ typedef struct {
 
     uint32_t max_bank_age;
     uint32_t switch_settle;
+    volatile uint32_t start_cycle;
+    volatile uint32_t lane_auth[2];
 
     tx_descriptor_t tx[2] __attribute__((aligned(16)));
 } capture_ring_t;
 
 static capture_ring_t s_ring;
+
+typedef struct {
+    uint8_t lane;
+    uint32_t unit;
+    uint32_t seq;
+    uint32_t b;
+    uint32_t first;
+    uint32_t target;
+    uint32_t start_time;
+} debug_entry_t;
+static volatile debug_entry_t s_debug_log[8];
+static volatile uint32_t s_debug_idx = 0;
 
 /* Safe BSS capture buffers that never trample ROM data at 0x3FCED710 */
 static uint32_t s_capture_banks[CAPTURE_BANKS][LINK_RING_PAIRS] __attribute__((aligned(16)));
@@ -193,16 +210,18 @@ static void handle_char(char ch) {
     if (ch == '\n' || ch == '\r') {
         if (cmd_idx > 0) {
             cmd_buf[cmd_idx] = '\0';
-            char resp[64];
+            char resp[128];
             if (strcmp(cmd_buf, "PING") == 0) {
                 send_response("PONG\n");
             } else if (strcmp(cmd_buf, "START") == 0) {
-                link_gpio_set_mode(true);
-                s_streaming_active = true;
                 send_response("OK: START\n");
+                s_start_requested = true;
             } else if (strcmp(cmd_buf, "STOP") == 0) {
                 s_streaming_active = false;
+                s_start_requested = false;
+                s_ring.started = 0;
                 s_ring.stop_requested = 1;
+                s_core1_arm = false;
                 link_gpio_set_mode(false);
                 link_gpio_write_all(s_static_pin_val);
                 send_response("OK: STOP\n");
@@ -210,15 +229,28 @@ static void handle_char(char ch) {
                 int mode = atoi(cmd_buf + 9);
                 if (mode >= 0 && mode <= 4) {
                     s_capture_mode = (capture_mode_t)mode;
-                    s_streaming_active = (mode != CAPTURE_MODE_STANDBY);
-                    snprintf(resp, sizeof(resp), "OK: TEST_BUS %d\n", mode);
-                    send_response(resp);
+                    if (mode != CAPTURE_MODE_STANDBY) {
+                        snprintf(resp, sizeof(resp), "OK: TEST_BUS %d\n", mode);
+                        send_response(resp);
+                        s_start_requested = true;
+                    } else {
+                        s_streaming_active = false;
+                        s_start_requested = false;
+                        s_ring.started = 0;
+                        s_core1_arm = false;
+                        link_gpio_set_mode(false);
+                        link_gpio_write_all(s_static_pin_val);
+                        snprintf(resp, sizeof(resp), "OK: TEST_BUS %d\n", mode);
+                        send_response(resp);
+                    }
                 } else {
                     send_response("ERR: INVALID MODE (0..4)\n");
                 }
             } else if (strncmp(cmd_buf, "SET_PINS ", 9) == 0) {
                 s_capture_mode = CAPTURE_MODE_STANDBY;
                 s_streaming_active = false;
+                s_start_requested = false;
+                s_core1_arm = false;
                 s_static_pin_val = (uint16_t)strtoul(cmd_buf + 9, NULL, 0);
                 apply_static_gpio_levels(s_static_pin_val);
                 snprintf(resp, sizeof(resp), "OK: SET_PINS 0x%04X\n", (unsigned int)s_static_pin_val);
@@ -233,6 +265,15 @@ static void handle_char(char ch) {
                 s_gain_pending = true;
                 snprintf(resp, sizeof(resp), "OK: GAIN %u\n", (unsigned int)s_pending_gain);
                 send_response(resp);
+            } else if (strcmp(cmd_buf, "LOG") == 0) {
+                for (uint32_t i = 0; i < s_debug_idx && i < 8; i++) {
+                    snprintf(resp, sizeof(resp), "LOG %u: lane=%u unit=%lu seq=%lu b=%lu first=%lu tgt=%lu t=%lu\n",
+                             (unsigned)i, (unsigned)s_debug_log[i].lane,
+                             (unsigned long)s_debug_log[i].unit, (unsigned long)s_debug_log[i].seq,
+                             (unsigned long)s_debug_log[i].b, (unsigned long)s_debug_log[i].first,
+                             (unsigned long)s_debug_log[i].target, (unsigned long)s_debug_log[i].start_time);
+                    send_response(resp);
+                }
             } else if (strcmp(cmd_buf, "STATUS") == 0) {
                 snprintf(resp, sizeof(resp), "STATUS: streaming=%d mode=%d seq=%lu pins=0x%04X\n",
                          (int)s_streaming_active, (int)s_capture_mode,
@@ -302,19 +343,23 @@ void capture_set_pins(uint16_t pin_val) {
 }
 
 void capture_start(void) {
-    s_streaming_active = true;
+    s_start_requested = true;
 }
 
 void capture_stop(void) {
     s_streaming_active = false;
+    s_start_requested = false;
+    s_ring.started = 0;
     s_ring.stop_requested = 1;
+    s_core1_arm = false;
 }
 
 /*
  * Alternating Ping-Pong Lane Execution Engine
  */
-static void run_alternating_lane(unsigned lane, void (*transmit)(tx_descriptor_t *)) {
+static void run_alternating_lane(unsigned lane, uint32_t base_cycle, void (*transmit)(tx_descriptor_t *)) {
     unsigned b = lane; // Lane 0 starts at Bank 0; Lane 1 starts at Bank 1
+    uint32_t target_cycle = base_cycle;
 
     for (unsigned unit = 0; s_streaming_active; unit++, b ^= 2) {
         unsigned sequence = unit * 2 + lane;
@@ -337,23 +382,39 @@ static void run_alternating_lane(unsigned lane, void (*transmit)(tx_descriptor_t
             uint32_t first = (sequence * LINK_MIN_PAIRS) & (LINK_RING_PAIRS - 1);
             prepare_descriptor(lane, b, first, LINK_MIN_PAIRS, sequence);
 
-            /* Alternating wait: Core 0 waits for Core 1, Core 1 waits for Core 0 */
-            while (!s_ring.valid[b] && s_streaming_active) {
+            /* Inter-lane rendezvous: wait for authorization from the other lane */
+            while (s_ring.lane_auth[lane] < sequence && s_streaming_active) {
+                if (lane == 0) poll_uart_commands();
+                else __asm__ volatile("nop");
+            }
+            if (!s_streaming_active) break;
+
+            /* Hardware pacing at 80 MSPS complex (192 µs / 46,080 CPU cycles per unit) */
+            while ((int32_t)(cpu_cycles() - target_cycle) < 0 && s_streaming_active) {
                 if (lane == 0) poll_uart_commands();
             }
             if (!s_streaming_active) break;
-            s_ring.valid[b] = 0;
 
-            /* Cycle-exact SIMD transmission */
+            /* Authorize next unit on the opposite lane */
+            s_ring.lane_auth[1 - lane] = sequence + 1;
+            memory_barrier();
+
+            if (unit < 4 && s_debug_idx < 8) {
+                uint32_t idx = s_debug_idx++;
+                s_debug_log[idx].lane = (uint8_t)lane;
+                s_debug_log[idx].unit = unit;
+                s_debug_log[idx].seq = sequence;
+                s_debug_log[idx].b = b;
+                s_debug_log[idx].first = first;
+                s_debug_log[idx].target = target_cycle - base_cycle;
+                s_debug_log[idx].start_time = cpu_cycles() - base_cycle;
+            }
+
+            /* Cycle-exact SIMD transmission (takes ~87,360 cycles = 364 µs) */
             transmit(&s_ring.tx[lane]);
 
             s_global_seq = sequence;
-            s_ring.valid[next] = 1;
-            memory_barrier();
-
-            if (lane == 0 && (unit % 2500) == 0) {
-                printf("[WiFiSDR] Streamed %lu alternating units (seq=%u)\n", (unsigned long)unit * 2, sequence);
-            }
+            target_cycle += 92160u;
             continue;
         }
 
@@ -410,6 +471,7 @@ static void run_alternating_lane(unsigned lane, void (*transmit)(tx_descriptor_t
 
 /* Core 0 Task Run */
 void capture_core0_run(void) {
+    vTaskPrioritySet(NULL, configMAX_PRIORITIES - 1);
     while (1) {
         poll_uart_commands();
 
@@ -422,10 +484,15 @@ void capture_core0_run(void) {
             s_gain_pending = false;
         }
 
-        if (!s_streaming_active) {
+        if (!s_start_requested && !s_streaming_active) {
             link_gpio_write_all(s_static_pin_val);
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
+        }
+
+        if (s_start_requested) {
+            s_start_requested = false;
+            s_streaming_active = true;
         }
 
         switch (s_capture_mode) {
@@ -457,8 +524,33 @@ void capture_core0_run(void) {
                     REG_WRITE(DUMP_CTRL_REG, DUMP_CTRL_CIRCULAR | DUMP_CTRL_RUN);
                 }
 
+                /* 1. Arm Core 1 and wait for it to acknowledge spinning */
+                s_core1_arm = true;
+                while (!s_core1_ready && s_streaming_active) {
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                }
+                if (!s_streaming_active) {
+                    s_core1_arm = false;
+                    break;
+                }
+
+                /* 2. Reset ring tracking and sequence authorization */
+                s_ring.lane_auth[0] = 0;
+                s_ring.lane_auth[1] = 0;
+                s_debug_idx = 0;
+
+                /* 3. Release barrier and arm synchronized start cycles */
+                memory_barrier();
                 s_ring.started = 1;
-                run_alternating_lane(0, transmit_lane0);
+                memory_barrier();
+                uint32_t c0_start = cpu_cycles() + 48000;
+
+                /* 4. Launch Core 0 alternating transmission */
+                run_alternating_lane(0, c0_start, transmit_lane0);
+
+                /* 5. Clean up on stream stop */
+                s_ring.started = 0;
+                s_core1_arm = false;
 
                 if (s_capture_mode == CAPTURE_MODE_LIVE_RADIO) {
                     stop_writer();
@@ -472,9 +564,10 @@ void capture_core0_run(void) {
 
 /* Core 1 Task Run */
 void capture_core1_run(void) {
+    vTaskPrioritySet(NULL, configMAX_PRIORITIES - 1);
     while (1) {
-        if (!s_streaming_active) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+        if (!s_core1_arm) {
+            vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
 
@@ -486,11 +579,24 @@ void capture_core1_run(void) {
             case CAPTURE_MODE_FRAMED_RAMP:
             case CAPTURE_MODE_LIVE_RADIO:
             default:
-                while (!s_ring.started && s_streaming_active) {
+                s_core1_ready = true;
+                memory_barrier();
+
+                while (!s_ring.started && s_core1_arm && s_streaming_active) {
+                    __asm__ volatile("nop");
+                }
+                uint32_t c1_start = cpu_cycles() + 48000 + 46080;
+                if (!s_streaming_active || !s_core1_arm) {
+                    s_core1_ready = false;
+                    break;
+                }
+
+                run_alternating_lane(1, c1_start, transmit_lane1);
+
+                s_core1_ready = false;
+                while (s_core1_arm) {
                     vTaskDelay(pdMS_TO_TICKS(1));
                 }
-                if (!s_streaming_active) break;
-                run_alternating_lane(1, transmit_lane1);
                 break;
         }
     }

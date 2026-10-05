@@ -17,7 +17,7 @@ module wifisdr_ip_top (
     // AXI-Lite Control Slave Interface (Clocked by PS FCLK, e.g., 100 MHz)
     input  wire        s_axi_aclk,
     input  wire        s_axi_aresetn,
-    input  wire [4:0]  s_axi_awaddr,
+    input  wire [5:0]  s_axi_awaddr,
     input  wire [2:0]  s_axi_awprot,
     input  wire        s_axi_awvalid,
     output wire        s_axi_awready,
@@ -28,7 +28,7 @@ module wifisdr_ip_top (
     output wire [1:0]  s_axi_bresp,
     output wire        s_axi_bvalid,
     input  wire        s_axi_bready,
-    input  wire [4:0]  s_axi_araddr,
+    input  wire [5:0]  s_axi_araddr,
     input  wire [2:0]  s_axi_arprot,
     input  wire        s_axi_arvalid,
     output wire        s_axi_arready,
@@ -57,6 +57,14 @@ module wifisdr_ip_top (
     wire       cfg_esp_rst_n;
     wire [7:0] cfg_test_rate_div;
     wire       cfg_soft_rst;
+    wire [7:0] cfg_lane0_data_late;
+    wire [7:0] cfg_lane1_data_late;
+    wire [3:0] cfg_pin_err_sel;
+
+    // Dynamic Phase Shift wires
+    wire       ps_en;
+    wire       ps_incdec;
+    wire       ps_done;
 
     assign esp_rst_n = cfg_esp_rst_n;
 
@@ -66,71 +74,101 @@ module wifisdr_ip_top (
     wire [31:0] stat_current_seq;
     wire        stat_crc_mismatch;
     wire        stat_frame_active;
+    wire [31:0] stat_reorder_diag;
+    wire [31:0] stat_link_errs;
+    wire [31:0] stat_fifo_diag;
+    wire [31:0] stat_pin_err_cnt;
+    wire [31:0] stat_end_errs;
 
-    // Combined system reset
-    wire core_sys_rst = ~s_axi_aresetn | cfg_soft_rst;
+    // Resets: Dedicated PLL reset (only on AXI bus reset) and datapath pipeline reset
+    wire pll_rst  = ~s_axi_aresetn;
+    wire pipe_rst = ~s_axi_aresetn | cfg_soft_rst;
 
     // -------------------------------------------------------------------------
     // AXI-Lite Register Slave
     // -------------------------------------------------------------------------
     wifisdr_ctrl_axi ctrl_inst (
-        .s_axi_aclk        (s_axi_aclk),
-        .s_axi_aresetn     (s_axi_aresetn),
-        .s_axi_awaddr      (s_axi_awaddr),
-        .s_axi_awprot      (s_axi_awprot),
-        .s_axi_awvalid     (s_axi_awvalid),
-        .s_axi_awready     (s_axi_awready),
-        .s_axi_wdata       (s_axi_wdata),
-        .s_axi_wstrb       (s_axi_wstrb),
-        .s_axi_wvalid      (s_axi_wvalid),
-        .s_axi_wready      (s_axi_wready),
-        .s_axi_bresp       (s_axi_bresp),
-        .s_axi_bvalid      (s_axi_bvalid),
-        .s_axi_bready      (s_axi_bready),
-        .s_axi_araddr      (s_axi_araddr),
-        .s_axi_arprot      (s_axi_arprot),
-        .s_axi_arvalid     (s_axi_arvalid),
-        .s_axi_arready     (s_axi_arready),
-        .s_axi_rdata       (s_axi_rdata),
-        .s_axi_rresp       (s_axi_rresp),
-        .s_axi_rvalid      (s_axi_rvalid),
-        .s_axi_rready      (s_axi_rready),
-        .cfg_test_mode_en  (cfg_test_mode_en),
-        .cfg_test_mode_sel (cfg_test_mode_sel),
-        .cfg_esp_rst_n     (cfg_esp_rst_n),
-        .cfg_test_rate_div (cfg_test_rate_div),
-        .cfg_soft_rst      (cfg_soft_rst),
-        .stat_pll_locked   (stat_pll_locked),
-        .stat_crc_mismatch (stat_crc_mismatch),
-        .stat_frame_active (stat_frame_active),
-        .stat_frame_count  (stat_frame_count),
-        .stat_current_seq  (stat_current_seq),
-        .raw_pins          ({lane1_data, lane0_data})
+        .s_axi_aclk          (s_axi_aclk),
+        .s_axi_aresetn       (s_axi_aresetn),
+        .s_axi_awaddr        (s_axi_awaddr),
+        .s_axi_awprot        (s_axi_awprot),
+        .s_axi_awvalid       (s_axi_awvalid),
+        .s_axi_awready       (s_axi_awready),
+        .s_axi_wdata         (s_axi_wdata),
+        .s_axi_wstrb         (s_axi_wstrb),
+        .s_axi_wvalid        (s_axi_wvalid),
+        .s_axi_wready        (s_axi_wready),
+        .s_axi_bresp         (s_axi_bresp),
+        .s_axi_bvalid        (s_axi_bvalid),
+        .s_axi_bready        (s_axi_bready),
+        .s_axi_araddr        (s_axi_araddr),
+        .s_axi_arprot        (s_axi_arprot),
+        .s_axi_arvalid       (s_axi_arvalid),
+        .s_axi_arready       (s_axi_arready),
+        .s_axi_rdata         (s_axi_rdata),
+        .s_axi_rresp         (s_axi_rresp),
+        .s_axi_rvalid        (s_axi_rvalid),
+        .s_axi_rready        (s_axi_rready),
+        .cfg_test_mode_en    (cfg_test_mode_en),
+        .cfg_test_mode_sel   (cfg_test_mode_sel),
+        .cfg_esp_rst_n       (cfg_esp_rst_n),
+        .cfg_test_rate_div   (cfg_test_rate_div),
+        .cfg_soft_rst        (cfg_soft_rst),
+        .cfg_lane0_data_late (cfg_lane0_data_late),
+        .cfg_lane1_data_late (cfg_lane1_data_late),
+        .cfg_pin_err_sel     (cfg_pin_err_sel),
+        .ps_en               (ps_en),
+        .ps_incdec           (ps_incdec),
+        .ps_done             (ps_done),
+        .stat_pll_locked     (stat_pll_locked),
+        .stat_crc_mismatch   (stat_crc_mismatch),
+        .stat_frame_active   (stat_frame_active),
+        .stat_frame_count    (stat_frame_count),
+        .stat_current_seq    (stat_current_seq),
+        .raw_pins            ({lane1_data, lane0_data}),
+        .stat_reorder_diag   (stat_reorder_diag),
+        .stat_link_errs      (stat_link_errs),
+        .stat_fifo_diag      (stat_fifo_diag),
+        .stat_pin_err_cnt    (stat_pin_err_cnt),
+        .stat_end_errs       (stat_end_errs)
     );
 
     // -------------------------------------------------------------------------
     // WiFiSDR Streaming Core
     // -------------------------------------------------------------------------
     wifisdr_axis_top axis_top_inst (
-        .clk_20m           (clk_20m),
-        .lane0_data        (lane0_data),
-        .lane1_data        (lane1_data),
-        .sys_rst           (core_sys_rst),
-        .cfg_test_mode_en  (cfg_test_mode_en),
-        .cfg_test_mode_sel (cfg_test_mode_sel),
-        .cfg_test_rate_div (cfg_test_rate_div),
-        .stat_pll_locked   (stat_pll_locked),
-        .stat_frame_count  (stat_frame_count),
-        .stat_current_seq  (stat_current_seq),
-        .stat_crc_mismatch (stat_crc_mismatch),
-        .stat_frame_active (stat_frame_active),
-        .m_axis_aclk       (m_axis_aclk),
-        .m_axis_aresetn    (m_axis_aresetn),
-        .m_axis_tdata      (m_axis_tdata),
-        .m_axis_tkeep      (m_axis_tkeep),
-        .m_axis_tvalid     (m_axis_tvalid),
-        .m_axis_tready     (m_axis_tready),
-        .m_axis_tlast      (m_axis_tlast)
+        .clk_20m             (clk_20m),
+        .lane0_data          (lane0_data),
+        .lane1_data          (lane1_data),
+        .pll_rst             (pll_rst),
+        .sys_rst             (pipe_rst),
+        .cfg_test_mode_en    (cfg_test_mode_en),
+        .cfg_test_mode_sel   (cfg_test_mode_sel),
+        .cfg_test_rate_div   (cfg_test_rate_div),
+        .stat_pll_locked     (stat_pll_locked),
+        .stat_frame_count    (stat_frame_count),
+        .stat_current_seq    (stat_current_seq),
+        .stat_crc_mismatch   (stat_crc_mismatch),
+        .stat_frame_active   (stat_frame_active),
+        .stat_reorder_diag   (stat_reorder_diag),
+        .stat_link_errs      (stat_link_errs),
+        .stat_fifo_diag      (stat_fifo_diag),
+        .stat_pin_err_cnt    (stat_pin_err_cnt),
+        .stat_end_errs       (stat_end_errs),
+        .ps_clk              (s_axi_aclk),
+        .ps_en               (ps_en),
+        .ps_incdec           (ps_incdec),
+        .ps_done             (ps_done),
+        .cfg_lane0_data_late (cfg_lane0_data_late),
+        .cfg_lane1_data_late (cfg_lane1_data_late),
+        .cfg_pin_err_sel     (cfg_pin_err_sel),
+        .m_axis_aclk         (m_axis_aclk),
+        .m_axis_aresetn      (m_axis_aresetn),
+        .m_axis_tdata        (m_axis_tdata),
+        .m_axis_tkeep        (m_axis_tkeep),
+        .m_axis_tvalid       (m_axis_tvalid),
+        .m_axis_tready       (m_axis_tready),
+        .m_axis_tlast        (m_axis_tlast)
     );
 
 endmodule

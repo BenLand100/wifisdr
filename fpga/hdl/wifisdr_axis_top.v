@@ -12,7 +12,8 @@ module wifisdr_axis_top (
     input  wire        clk_20m,            // 20 MHz from ESP32-S3 GPIO 41 (MRCC Pin)
     input  wire [7:0]  lane0_data,         // Lane 0 GPIOs (Core 0: GPIO 4,5,6,7,15,16,17,18)
     input  wire [7:0]  lane1_data,         // Lane 1 GPIOs (Core 1: GPIO 3,46,9,10,11,12,13,14)
-    input  wire        sys_rst,            // System reset
+    input  wire        pll_rst,            // Dedicated MMCM PLL reset
+    input  wire        sys_rst,            // Datapath / pipeline soft reset
 
     // Control & Configuration
     input  wire        cfg_test_mode_en,   // 1 = Enable synthetic test pattern generator
@@ -25,6 +26,22 @@ module wifisdr_axis_top (
     output wire [31:0] stat_current_seq,   // Latest sequence ID
     output wire        stat_crc_mismatch,  // Sticky: framing / checksum / reorder error
     output wire        stat_frame_active,  // Stream in progress
+    output wire [31:0] stat_reorder_diag,  // {lost[15:0], discarded[15:0]}
+    output wire [31:0] stat_link_errs,     // {l1_framing[7:0], l0_framing[7:0], l1_csum[7:0], l0_csum[7:0]}
+    output wire [31:0] stat_fifo_diag,     // {overflow, 7'd0, drop_count[23:0]}
+    output wire [31:0] stat_pin_err_cnt,   // Selected marker bit error count
+    output wire [31:0] stat_end_errs,      // {lane1_end_err[15:0], lane0_end_err[15:0]}
+
+    // Dynamic Phase Shift Interface (to MMCM)
+    input  wire        ps_clk,
+    input  wire        ps_en,
+    input  wire        ps_incdec,
+    output wire        ps_done,
+
+    // Lane Deskew & Diagnostic Control
+    input  wire [7:0]  cfg_lane0_data_late,
+    input  wire [7:0]  cfg_lane1_data_late,
+    input  wire [3:0]  cfg_pin_err_sel,
 
     // AXI4-Stream Master Output (to AXI DMA S2MM via axis_cdc)
     output wire        m_axis_aclk,        // 120 MHz AXI-Stream clock
@@ -63,11 +80,15 @@ module wifisdr_axis_top (
     // -------------------------------------------------------------------------
     wifisdr_pll pll_inst (
         .clk_in20m (clk_20m),
-        .reset     (sys_rst),
+        .reset     (pll_rst),
         .clk_240m  (clk_240m),
         .clk_120m  (clk_120m),
         .clk_50m   (clk_50m),
-        .locked    (mmcm_locked)
+        .locked    (mmcm_locked),
+        .ps_clk    (ps_clk),
+        .ps_en     (ps_en),
+        .ps_incdec (ps_incdec),
+        .ps_done   (ps_done)
     );
 
     // -------------------------------------------------------------------------
@@ -112,12 +133,14 @@ module wifisdr_axis_top (
     wire [31:0] lane0_framing_err, lane1_framing_err;
     wire [31:0] lane0_csum_err,   lane1_csum_err;
     wire [31:0] lane0_end_err,    lane1_end_err;
+    wire [255:0] lane0_marker_bit_err;
+    wire [255:0] lane1_marker_bit_err;
 
     link_lane #(.LANE(0)) lane0_inst (
         .clk           (clk_120m),
         .reset         (r_rst_120),
         .run           (mmcm_locked),
-        .data_late     (8'h00),
+        .data_late     (cfg_lane0_data_late),
         .pair_valid    (pair_valid),
         .samples       (samples_lane0),
         .byte_valid    (lane0_byte_valid),
@@ -134,14 +157,14 @@ module wifisdr_axis_top (
         .framing_errors(lane0_framing_err),
         .checksum_errors(lane0_csum_err),
         .end_marker_errors(lane0_end_err),
-        .marker_bit_errors()
+        .marker_bit_errors(lane0_marker_bit_err)
     );
 
     link_lane #(.LANE(1)) lane1_inst (
         .clk           (clk_120m),
         .reset         (r_rst_120),
         .run           (mmcm_locked),
-        .data_late     (8'h00),
+        .data_late     (cfg_lane1_data_late),
         .pair_valid    (pair_valid),
         .samples       (samples_lane1),
         .byte_valid    (lane1_byte_valid),
@@ -158,8 +181,13 @@ module wifisdr_axis_top (
         .framing_errors(lane1_framing_err),
         .checksum_errors(lane1_csum_err),
         .end_marker_errors(lane1_end_err),
-        .marker_bit_errors()
+        .marker_bit_errors(lane1_marker_bit_err)
     );
+
+    assign stat_pin_err_cnt = cfg_pin_err_sel[3] ?
+        lane1_marker_bit_err[cfg_pin_err_sel[2:0]*32 +: 32] :
+        lane0_marker_bit_err[cfg_pin_err_sel[2:0]*32 +: 32];
+    assign stat_end_errs = {lane1_end_err[15:0], lane0_end_err[15:0]};
 
     // -------------------------------------------------------------------------
     // 4. Group Unpackers (x2) - 40 bytes -> 16 pairs (20-bit {Q[9:0], I[9:0]})
@@ -208,7 +236,7 @@ module wifisdr_axis_top (
     wire [31:0] reorder_lost, reorder_discarded;
 
     reorder #(
-        .ADDR_BITS(14)
+        .ADDR_BITS(15)
     ) reorder_inst (
         .clk            (clk_120m),
         .reset          (r_rst_120),
@@ -238,12 +266,18 @@ module wifisdr_axis_top (
     );
 
     // -------------------------------------------------------------------------
-    // 6. Sign Extension & Packet Formatting (10-bit -> 16-bit)
+    // 6. Sign Extension & 80 MSPS Pacing (10-bit -> 16-bit, 2-out-of-3 cycles @ 120 MHz)
     // -------------------------------------------------------------------------
     // Format: pair[9:0] = I (10-bit signed), pair[19:10] = Q (10-bit signed)
     wire [15:0] live_sample_i = {{6{reorder_pair[9]}},  reorder_pair[9:0]};
     wire [15:0] live_sample_q = {{6{reorder_pair[19]}}, reorder_pair[19:10]};
-    wire        live_sample_valid = reorder_out_valid;
+
+    // 80 MSPS rate pacing: 2 samples every 3 cycles of 120 MHz = exactly 80.000 MSPS
+    // Only drain reorder output when downstream can accept
+    wire out_free = ~m_axis_tvalid | m_axis_tready;
+    assign reorder_out_ready = out_free;
+
+    wire live_sample_valid = reorder_out_valid & out_free;
 
     // Packet counter: generate TLAST every 16,384 samples for AXI DMA S2MM descriptor length
     reg [13:0] packet_sample_cnt = 0;
@@ -253,7 +287,7 @@ module wifisdr_axis_top (
         if (r_rst_120) begin
             packet_sample_cnt <= 0;
             live_sample_last  <= 0;
-        end else if (live_sample_valid && reorder_out_ready) begin
+        end else if (live_sample_valid) begin
             if (packet_sample_cnt == 14'd16383) begin
                 packet_sample_cnt <= 0;
                 live_sample_last  <= 1'b1;
@@ -309,7 +343,6 @@ module wifisdr_axis_top (
         .overflow_flag (out_overflow)
     );
 
-    assign reorder_out_ready = cfg_test_mode_en ? 1'b1 : m_axis_tready;
     assign m_axis_tkeep      = 4'b1111;
 
     // Status diagnostics
@@ -319,5 +352,9 @@ module wifisdr_axis_top (
                                (lane0_framing_err != 0) | (lane1_framing_err != 0) |
                                (reorder_lost != 0) | out_overflow;
     assign stat_frame_active = (lane0_unit_valid | lane1_unit_valid | live_sample_valid);
+
+    assign stat_reorder_diag = {reorder_lost[15:0], reorder_discarded[15:0]};
+    assign stat_link_errs    = {lane1_framing_err[7:0], lane0_framing_err[7:0], lane1_csum_err[7:0], lane0_csum_err[7:0]};
+    assign stat_fifo_diag    = {out_overflow, 7'd0, out_drop_count[23:0]};
 
 endmodule

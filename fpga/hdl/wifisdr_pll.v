@@ -13,7 +13,13 @@ module wifisdr_pll #(
     output wire clk_240m,   // 240 MHz sampling clock
     output wire clk_120m,   // 120 MHz processing & AXI-Stream clock
     output wire clk_50m,    // 50 MHz auxiliary / control clock
-    output wire locked      // MMCM locked output
+    output wire locked,     // MMCM locked output
+
+    // Dynamic Phase Shift Interface (clocked by ps_clk)
+    input  wire ps_clk,
+    input  wire ps_en,
+    input  wire ps_incdec,
+    output wire ps_done
 );
 
     wire clk_in_buf;
@@ -52,7 +58,7 @@ module wifisdr_pll #(
     // -------------------------------------------------------------------------
     // MMCM Primitive Instance:
     // VCO = 20 MHz * (60.0 / 1) = 1200 MHz (VCO range: 600 - 1200 MHz)
-    // CLKOUT0 = 1200 / 5  = 240.000 MHz
+    // CLKOUT0 = 1200 / 5  = 240.000 MHz (with fine phase shift enabled)
     // CLKOUT1 = 1200 / 10 = 120.000 MHz
     // CLKOUT2 = 1200 / 24 =  50.000 MHz
     // -------------------------------------------------------------------------
@@ -64,6 +70,7 @@ module wifisdr_pll #(
         .CLKOUT0_DIVIDE_F(5.000),     // 240 MHz
         .CLKOUT0_PHASE(0.000),
         .CLKOUT0_DUTY_CYCLE(0.500),
+        .CLKOUT0_USE_FINE_PS("TRUE"), // Enable fine dynamic phase shift on 240 MHz clock
         .CLKOUT1_DIVIDE(10),          // 120 MHz (1200 / 10)
         .CLKOUT1_PHASE(0.000),
         .CLKOUT1_DUTY_CYCLE(0.500),
@@ -100,10 +107,10 @@ module wifisdr_pll #(
         .DO(),
         .DRDY(),
         .DWE(1'b0),
-        .PSCLK(1'b0),
-        .PSEN(1'b0),
-        .PSINCDEC(1'b0),
-        .PSDONE()
+        .PSCLK(ps_clk),
+        .PSEN(ps_en),
+        .PSINCDEC(ps_incdec),
+        .PSDONE(ps_done)
     );
 
 endmodule

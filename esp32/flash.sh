@@ -34,16 +34,12 @@ fi
 echo "[*] Using ESP tool: ${ESPTOOL_BIN}"
 
 # 2. Check or build binary
-if [[ ! -f "${BIN_PATH}" ]]; then
-    echo "[*] Firmware binary not found at ${BIN_PATH}."
-    echo "[*] Attempting to build via Makefile..."
-    if command -v xtensa-esp32s3-elf-gcc &>/dev/null; then
-        make -C "${REPO_ROOT}/esp32"
-    else
-        echo "[-] Error: Firmware binary not present and 'xtensa-esp32s3-elf-gcc' not found on PATH." >&2
-        echo "    Provide a pre-built binary path: ./esp32/flash.sh <PORT> <BAUD> <PATH_TO_BIN>" >&2
-        exit 1
-    fi
+if [[ "${NO_BUILD:-0}" != "1" ]]; then
+    echo "[*] Building firmware via Makefile..."
+    make -C "${REPO_ROOT}/esp32"
+elif [[ ! -f "${BIN_PATH}" ]]; then
+    echo "[-] Error: Firmware binary not present and NO_BUILD=1." >&2
+    exit 1
 fi
 
 # 3. Detect serial port if not provided

@@ -55,6 +55,13 @@ extern "C" {
 #define WIFISDR_REG_FRAME_CNT       0x08U  /* Frame Counter */
 #define WIFISDR_REG_SEQ_ID          0x0CU  /* Sequence ID of Last Frame */
 #define WIFISDR_REG_RAW_PINS        0x10U  /* Live 16-Bit Pin Register {Lane1, Lane0} */
+#define WIFISDR_REG_REORDER_DIAG    0x14U  /* Reorder {lost[15:0], discarded[15:0]} */
+#define WIFISDR_REG_LINK_ERRS       0x18U  /* Link errors {l1_framing, l0_framing, l1_csum, l0_csum} */
+#define WIFISDR_REG_FIFO_DIAG       0x1CU  /* FIFO status {overflow, drop_count[23:0]} */
+#define WIFISDR_REG_PHASE_CTRL      0x20U  /* Phase Shift: W: [0]=step, [1]=inc/dec, [2]=rst; R: [15:0]=steps, [16]=busy */
+#define WIFISDR_REG_DATA_LATE       0x24U  /* Data late edge select: [7:0]=Lane 0, [15:8]=Lane 1 */
+#define WIFISDR_REG_PIN_ERR         0x28U  /* Marker bit errors: W: [2:0]=pin, [3]=lane; R: [31:0]=error count */
+#define WIFISDR_REG_END_ERR         0x2CU  /* End marker errors: [15:0]=Lane 0, [31:16]=Lane 1 */
 
 /* Control Register Bits */
 #define WIFISDR_CR_TEST_MODE_EN     (1U << 0)

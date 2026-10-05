@@ -40,7 +40,7 @@ set_property -dict [list \
     CONFIG.PCW_USE_FABRIC_INTERRUPT {1} \
     CONFIG.PCW_IRQ_F2P_INTR {1} \
     CONFIG.PCW_EN_CLK0_PORT {1} \
-    CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {100.0} \
+    CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {125.0} \
     CONFIG.PCW_EN_RST0_PORT {1} \
     CONFIG.PCW_UIPARAM_DDR_ENABLE {1} \
     CONFIG.PCW_UIPARAM_DDR_MEMORY_TYPE {DDR 3 (Low Voltage)} \
@@ -126,7 +126,7 @@ set_property -dict [list \
 set axis_cdc [create_bd_cell -type ip -vlnv xilinx.com:ip:axis_data_fifo:2.0 axis_cdc]
 set_property -dict [list \
     CONFIG.IS_ACLK_ASYNC {1} \
-    CONFIG.FIFO_DEPTH {4096} \
+    CONFIG.FIFO_DEPTH {16384} \
     CONFIG.TDATA_NUM_BYTES {4} \
     CONFIG.HAS_TKEEP {1} \
     CONFIG.HAS_TLAST {1} \

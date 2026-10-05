@@ -53,6 +53,7 @@ module tb_wifisdr_pipeline;
         .clk_20m           (clk_20m),
         .lane0_data        (lane0_data),
         .lane1_data        (lane1_data),
+        .pll_rst           (sys_rst),
         .sys_rst           (sys_rst),
         .cfg_test_mode_en  (cfg_test_mode_en),
         .cfg_test_mode_sel (cfg_test_mode_sel),
@@ -62,6 +63,18 @@ module tb_wifisdr_pipeline;
         .stat_current_seq  (stat_current_seq),
         .stat_crc_mismatch (stat_crc_mismatch),
         .stat_frame_active (stat_frame_active),
+        .stat_reorder_diag (),
+        .stat_link_errs    (),
+        .stat_fifo_diag    (),
+        .stat_pin_err_cnt  (),
+        .stat_end_errs     (),
+        .ps_clk            (1'b0),
+        .ps_en             (1'b0),
+        .ps_incdec         (1'b0),
+        .ps_done           (),
+        .cfg_lane0_data_late (8'h00),
+        .cfg_lane1_data_late (8'h00),
+        .cfg_pin_err_sel   (4'h0),
         .m_axis_aclk       (m_axis_aclk),
         .m_axis_aresetn    (m_axis_aresetn),
         .m_axis_tdata      (m_axis_tdata),
@@ -397,31 +410,36 @@ module tb_wifisdr_pipeline;
         mon_err   = 0;
         mon_tlast = 0;
         sample_capture_count = 0;
-        total_expected_samples = 30720;
+        total_expected_samples = 61440;
         mon_check = 1;
 
-        // Drive Unit 0 (seq 0, bank 0) on Lane 0, then Unit 1 (seq 1, bank 1) on Lane 1
+        // Drive Units 0 & 2 on Lane 0, and Units 1 & 3 on Lane 1
         fork
             begin
                 $display("[TB] Driving Unit 0 (seq=0, pairs=15360) on Lane 0...");
                 drive_espdr_unit(0, 32'd0, 14'd0, 14'd15360, 0);
+                repeat (4800) @(posedge dut.clk_240m);
+                $display("[TB] Driving Unit 2 (seq=2, pairs=15360) on Lane 0...");
+                drive_espdr_unit(0, 32'd2, 14'd14336, 14'd15360, 30720);
             end
             begin
-                // Lane 1 starts slightly after Lane 0 (e.g. 500 cycles), modeling ping-pong cadence
-                repeat (500) @(posedge dut.clk_240m);
+                repeat (46080) @(posedge dut.clk_240m);
                 $display("[TB] Driving Unit 1 (seq=1, pairs=15360) on Lane 1...");
                 drive_espdr_unit(1, 32'd1, 14'd15360, 14'd15360, 15360);
+                repeat (4800) @(posedge dut.clk_240m);
+                $display("[TB] Driving Unit 3 (seq=3, pairs=15360) on Lane 1...");
+                drive_espdr_unit(1, 32'd3, 14'd13312, 14'd15360, 46080);
             end
         join
 
-        // Allow pipeline and reorder FIFO to drain completely (timeout after 60,000 cycles)
+        // Allow pipeline and reorder FIFO to drain completely (timeout after 120,000 cycles)
         fork
             begin
-                wait(sample_capture_count == 30720);
+                wait(sample_capture_count == 61440);
                 repeat (100) @(posedge m_axis_aclk);
             end
             begin
-                repeat (60000) @(posedge m_axis_aclk);
+                repeat (120000) @(posedge m_axis_aclk);
             end
         join_any
         disable fork;
@@ -431,8 +449,8 @@ module tb_wifisdr_pipeline;
         $display("[TB] Status: frame_count=%0d, crc_mismatch=%0d",
                  stat_frame_count, stat_crc_mismatch);
 
-        if (sample_capture_count == 30720 && mon_err == 0 && stat_crc_mismatch == 0 && stat_frame_count == 2) begin
-            $display("[TB] Test 4 PASSED: 30,720 samples verified with 0 errors and valid checksums!");
+        if (sample_capture_count == 61440 && mon_err == 0 && stat_crc_mismatch == 0 && stat_frame_count == 4) begin
+            $display("[TB] Test 4 PASSED: 61,440 samples verified with 0 errors and valid checksums!");
         end else begin
             $display("[TB] Test 4 FAILED: mismatch or missing samples!");
             test_errors = test_errors + 1;

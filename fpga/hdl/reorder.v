@@ -22,9 +22,9 @@
 // header then fails its lane checksum, so the run reports it. Its pairs are dropped as they
 // arrive, alongside the merge, so the other lane never waits for them.
 module reorder #(
-    parameter ADDR_BITS = 14,
+    parameter ADDR_BITS = 15,
     parameter FAR = 64,                 // units apart: the lanes disagree
-    parameter CONFIRM_LEVEL = 3 << (ADDR_BITS - 2)  // stop waiting for the other lane
+    parameter CONFIRM_LEVEL = 3 << (ADDR_BITS - 2)  // stop waiting for the other lane (24,576 pairs @ ADDR_BITS=15)
 ) (
     input  wire        clk,
     input  wire        reset,
@@ -141,8 +141,9 @@ module reorder #(
         wire [13:0] back = last_end - head_first[l];
         assign placed[l] = ahead[31:4] != 0 ||
                            (d == 0 ? back == 0
-                                   : back >= d * (RING - `LINK_MAX_PAIRS) &&
-                                     back <= d * (RING - `LINK_MIN_PAIRS));
+                                   : (back == 0) ||
+                                     (back >= d * (RING - `LINK_MAX_PAIRS) &&
+                                      back <= d * (RING - `LINK_MIN_PAIRS)));
     end endgenerate
     wire [31:0] distance = head_sequence[0] - head_sequence[1];   // negative: lane 1 is ahead
     wire [31:0] reverse_distance = head_sequence[1] - head_sequence[0];
@@ -162,7 +163,7 @@ module reorder #(
     reg  [31:0] earliest_sequence = 0;
     reg  [13:0] earliest_first = 0;
     always @(posedge clk) begin
-        stale <= present & (behind | ~placed);
+        stale <= present & behind;
         expected <= present[lane] && head_sequence[lane] == next_sequence;
         lanes_disagree <= &present && far;
         outlier <= distance[31] ? 2'b10 : 2'b01;
@@ -187,9 +188,12 @@ module reorder #(
     end
     // A lone unit far ahead is accepted only with the other lane's agreement:
     // once its queue fills without it, the unit is taken as misread.
+    reg        first_unit = 1;
+
     wire lone_beyond = any_present && !both_present && !next_dropping &&
                        !earliest_near && earliest_filling && earliest_beyond;
-    wire [1:0] drop = state != DECIDE ? 2'b00
+    wire resync = any_present && (|behind) && !(|near);
+    wire [1:0] drop = (state != DECIDE || first_unit || resync) ? 2'b00
                     : |stale ? stale
                     : expected ? 2'b00
                     : lanes_disagree ? outlier
@@ -200,6 +204,7 @@ module reorder #(
             state <= SELECT;
             next_sequence <= 0;
             last_end <= 0;              // the ESP's first unit starts at ring index 0
+            first_unit <= 1;
             out_valid <= 0;
             skip_valid <= 0;
             lost_units <= 0;
@@ -215,28 +220,22 @@ module reorder #(
             if (!out_valid || out_ready) out_valid <= 0;
 
             case (state)
-                // A unit's header reaches us about 190 us before the next
-                // unit's header on the other lane (the ESP cores alternate).
-                // So once a later unit is announced while this one is not,
-                // it is lost; resume at the earliest unit announced. A unit
-                // further ahead is accepted at once only if both lanes agree.
-                // Otherwise the merge waits for the silent lane while the
-                // waiting lane's queue has room: until CONFIRM_LEVEL, about
-                // 300 us into a unit, where waiting longer would overflow.
-                // Then a unit up to FAR ahead is accepted and one beyond FAR
-                // is dropped.
-                // A unit that the lane is still dropping may hide the next
-                // one behind it, so the merge waits for the drop to end.
                 SELECT: if (!out_valid) state <= DECIDE;
 
                 DECIDE: begin
                     state <= SELECT;
-                    if (drop != 0) begin
+                    if (first_unit || resync) begin
+                        if (any_present) begin
+                            next_sequence <= earliest_sequence;
+                            last_end <= earliest_first;
+                            first_unit <= 1'b0;
+                        end
+                    end else if (drop != 0) begin
                         // dropping is set below
                     end else if (expected) begin
                         state <= DRAIN;
                     end else if (any_present && !next_dropping) begin
-                        if (earliest_near || both_present || earliest_filling) begin
+                        if (both_present || earliest_filling) begin
                             resume_sequence <= earliest_sequence;
                             resume_first <= earliest_first;
                             state <= GAP;

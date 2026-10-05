@@ -169,9 +169,40 @@ rtl_tcp_server --port 1234 --raw16
 ## Remote Access & Networking
 
 The system startup script ([`os/scripts/init_wifisdr.sh`](os/scripts/init_wifisdr.sh)) runs automatically at boot:
-* **Networking**: Requests an IP address via DHCP on `eth0`; automatically falls back to static IP `192.168.1.100` (`255.255.255.0`).
+* **Networking**: Requests an IP address via DHCP on `eth0`; automatically falls back to static IP `192.168.1.100` (`255.255.255.0`). (Configurable via `WIFISDR_IP`, current target `192.168.1.217`).
 * **SSH Access**: Dropbear SSH server runs on port 22 with root access enabled.
 * **Performance**: Forces both Cortex-A9 CPU cores into `performance` frequency governor mode to prevent streaming underruns.
+
+---
+
+## Device Interaction & Management Scripts
+
+All interaction, file transfer, and firmware/gateware flashing are handled through standardized, executable scripts.
+
+> [!IMPORTANT]
+> **Invoke As Scripts**:
+> Always execute scripts directly (e.g., `./scripts/esp_ctl.py ping`, `./scripts/zed_run.py wifisdr-ctl --status`, `./esp32/flash.sh`).
+> **Do not prefix them with their interpreter commands** (avoid `python3 ./scripts/...` or `bash ./scripts/...`).
+> All scripts have executable permissions and standard shebang lines.
+
+### Summary Table
+
+| Device | Action | Script | Example Usage |
+|---|---|---|---|
+| **ESP32-S3** | Send Commands | [`scripts/esp_ctl.py`](scripts/esp_ctl.py) | `./scripts/esp_ctl.py ping`<br>`./scripts/esp_ctl.py start`<br>`./scripts/esp_ctl.py freq 2412000000` |
+| **ESP32-S3** | Flash Firmware | [`esp32/flash.sh`](esp32/flash.sh)<br>*(symlink: [`scripts/esp_flash.sh`](scripts/esp_flash.sh))* | `./esp32/flash.sh`<br>`./esp32/flash.sh /dev/ttyACM0 921600` |
+| **MicroZed** | Send Commands | [`scripts/zed_run.py`](scripts/zed_run.py) | `./scripts/zed_run.py wifisdr-ctl --status`<br>`./scripts/zed_run.py uname -a` |
+| **MicroZed** | Interactive SSH | [`scripts/zed_ssh.sh`](scripts/zed_ssh.sh) | `./scripts/zed_ssh.sh` |
+| **MicroZed** | Copy Files | [`scripts/zed_cp.py`](scripts/zed_cp.py) | `./scripts/zed_cp.py host/bin/wifisdr-ctl :/usr/bin/wifisdr-ctl`<br>`./scripts/zed_cp.py :/tmp/stream.raw ./scratch/stream.raw` |
+| **MicroZed** | Fast Network SCP | [`scripts/zed_scp.sh`](scripts/zed_scp.sh) | `./scripts/zed_scp.sh outputs/wifisdr.bit :/mnt/boot/wifisdr.bit` |
+| **MicroZed** | Flash Bitstream (PL) | [`scripts/zed_flash_bitstream.sh`](scripts/zed_flash_bitstream.sh) | `./scripts/zed_flash_bitstream.sh`<br>`./scripts/zed_flash_bitstream.sh --reboot` |
+| **MicroZed** | Flash SD Card | [`os/scripts/populate_sdcard.sh`](os/scripts/populate_sdcard.sh) | `./os/scripts/populate_sdcard.sh /media/$USER/BOOT /media/$USER/rootfs` |
+
+### Key Details & Fallbacks
+* **ESP32 Control (`scripts/esp_ctl.py`)**: Communicates with ESP32-S3 over USB CDC (`/dev/ttyACM0`). Commands: `ping`, `status`, `start`, `stop`, `freq <hz>`, `gain <val>`, `raw "<cmd>"`.
+* **MicroZed Remote Execution (`scripts/zed_run.py`)**: Tries SSH first (`root@192.168.1.217`); if SSH is unreachable (e.g. offline network or isolated sandbox), it automatically falls back to serial console (`/dev/ttyUSB0`) with automated login and exit status tracking.
+* **MicroZed File Transfer (`scripts/zed_cp.py`)**: Uses SCP when the network is online, and seamlessly falls back to chunked base64 transfer with MD5 verification over `/dev/ttyUSB0` serial if network is down.
+* **Bitstream Flashing (`scripts/zed_flash_bitstream.sh`)**: Stages the gateware bitstream to `/mnt/boot/wifisdr.bit` (loaded by U-Boot on boot) and `/lib/firmware/wifisdr.bit`, and live-reloads the PL via `/sys/class/fpga_manager/fpga0/firmware`.
 
 ---
 

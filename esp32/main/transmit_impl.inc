@@ -41,6 +41,9 @@
 #endif
 
 .section TX_SECTION, "ax", @progbits
+#ifdef TX_ALIGN
+    .balign TX_ALIGN
+#endif
 
 /* Write the four bytes of \reg, least significant first. */
 .macro SEND_WORD reg
@@ -134,7 +137,11 @@
     PREPARE_NEXT 0, ee.orq q1, q1, q3
 .endm
 
+#ifdef TX_ALIGN
+    .balign TX_ALIGN
+#else
     .align 4
+#endif
     .global TX_NAME
     .type TX_NAME, @function
 TX_NAME:
@@ -223,10 +230,10 @@ TX_NAME:
     movi a7, 0
     wur.accx_1 a7
 
-    /* Marker: 0xFF for 240 cycles, then the header. */
+    /* Marker: 0xFF for >240 cycles (margin for FPGA marker detector), then the header. */
     movi a15, 255
     wur.gpio_out a15
-    .rept 238
+    .rept 250
     _nop
     .endr
     _movi a15, 0

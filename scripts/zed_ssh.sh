@@ -3,6 +3,7 @@
 TARGET_IP="${WIFISDR_IP:-192.168.1.217}"
 
 SSH_OPTS=(
+    -F /dev/null
     -o "IgnoreUnknown=WarnWeakCrypto"
     -o "WarnWeakCrypto=no"
     -o "StrictHostKeyChecking=no"

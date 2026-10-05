@@ -27,7 +27,41 @@ typedef struct {
     wifisdr_test_mode_t current_mode;
     uint8_t rate_div;
     uint16_t raw_pins;
+    uint16_t reorder_lost;
+    uint16_t reorder_discarded;
+    uint8_t lane0_csum_err;
+    uint8_t lane1_csum_err;
+    uint8_t lane0_framing_err;
+    uint8_t lane1_framing_err;
+    bool fifo_overflow;
+    uint32_t drop_count;
+    int16_t phase_steps;
+    bool ps_busy;
+    uint8_t lane0_data_late;
+    uint8_t lane1_data_late;
+    uint16_t lane0_end_err;
+    uint16_t lane1_end_err;
 } wifisdr_diag_info_t;
+
+/**
+ * Step MMCM 240 MHz sampling clock phase (true = +14.88 ps, false = -14.88 ps).
+ */
+int wifisdr_ctrl_phase_step(wifisdr_ctrl_t *ctx, bool inc);
+
+/**
+ * Reset MMCM phase step counter to 0.
+ */
+int wifisdr_ctrl_phase_reset(wifisdr_ctrl_t *ctx);
+
+/**
+ * Set per-lane data_late edge selection mask.
+ */
+int wifisdr_ctrl_set_data_late(wifisdr_ctrl_t *ctx, uint8_t lane0, uint8_t lane1);
+
+/**
+ * Read marker bit error count for specific lane (0/1) and pin (0..7).
+ */
+int wifisdr_ctrl_get_pin_err(wifisdr_ctrl_t *ctx, unsigned lane, unsigned pin, uint32_t *err_cnt);
 
 /**
  * Read instantaneous 16-bit physical GPIO bus state.

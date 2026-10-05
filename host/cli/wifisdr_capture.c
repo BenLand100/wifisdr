@@ -8,6 +8,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 
 static volatile bool g_running = true;
 
@@ -78,13 +80,28 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    int lock_fd = open("/var/run/wifisdr_dma.lock", O_RDWR | O_CREAT, 0666);
+    if (lock_fd >= 0) {
+        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            fprintf(stderr, "Error: Another instance of wifisdr-capture is already running.\n");
+            if (out_fp && out_fp != stdout) fclose(out_fp);
+            close(lock_fd);
+            return 1;
+        }
+    }
+
     wifisdr_ctrl_t ctrl;
     bool has_ctrl = (wifisdr_ctrl_init(&ctrl) == 0);
+    if (has_ctrl) {
+        wifisdr_ctrl_reset(&ctrl);
+        usleep(1000);
+    }
 
     dma_ring_t ring;
     if (dma_ring_init(&ring, 512, WIFISDR_PACKET_SIZE) != 0) {
         fprintf(stderr, "Error: Failed to initialize DMA ring buffer.\n");
         if (out_fp && out_fp != stdout) fclose(out_fp);
+        if (lock_fd >= 0) { flock(lock_fd, LOCK_UN); close(lock_fd); }
         return 1;
     }
 
@@ -92,8 +109,12 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Error: Failed to start AXI DMA S2MM engine.\n");
         dma_ring_close(&ring);
         if (out_fp && out_fp != stdout) fclose(out_fp);
+        if (lock_fd >= 0) { flock(lock_fd, LOCK_UN); close(lock_fd); }
         return 1;
     }
+
+    wifisdr_diag_info_t initial_diag;
+    bool has_initial_diag = (has_ctrl && wifisdr_ctrl_get_diag(&ctrl, &initial_diag) == 0);
 
     if (!quiet) {
         printf("[WiFiSDR] Capture started (Target: %s, Backend: %s)...\n",
@@ -122,6 +143,11 @@ int main(int argc, char *argv[]) {
         } else if (rc != 0) {
             fprintf(stderr, "\nDMA error during acquire: %d\n", rc);
             break;
+        }
+
+        if (frames_captured == 0) {
+            t_start = get_time_sec();
+            t_last_report = t_start;
         }
 
         frames_captured++;
@@ -205,10 +231,14 @@ int main(int argc, char *argv[]) {
     uint64_t total_pkts = 0, total_bytes = 0, overruns = 0;
     dma_ring_get_stats(&ring, &total_pkts, &total_bytes, &overruns);
 
+    wifisdr_diag_info_t final_diag;
+    bool has_diag = (has_ctrl && wifisdr_ctrl_get_diag(&ctrl, &final_diag) == 0);
+
     dma_ring_stop(&ring);
     dma_ring_close(&ring);
     if (has_ctrl) wifisdr_ctrl_close(&ctrl);
     if (out_fp && out_fp != stdout) fclose(out_fp);
+    if (lock_fd >= 0) { flock(lock_fd, LOCK_UN); close(lock_fd); }
 
     if (!quiet) {
         printf("\n\n=======================================================\n");
@@ -222,6 +252,20 @@ int main(int argc, char *argv[]) {
                ((double)total_bytes / (1024.0 * 1024.0)) / t_total);
         printf(" Effective IQ Rate:    %.2f MSPS\n",
                ((double)total_bytes / 4.0) / t_total / 1e6);
+        if (has_diag && has_initial_diag) {
+            uint16_t d_lost = (uint16_t)(final_diag.reorder_lost - initial_diag.reorder_lost);
+            uint16_t d_disc = (uint16_t)(final_diag.reorder_discarded - initial_diag.reorder_discarded);
+            uint8_t d_l0_fr = (uint8_t)(final_diag.lane0_framing_err - initial_diag.lane0_framing_err);
+            uint8_t d_l1_fr = (uint8_t)(final_diag.lane1_framing_err - initial_diag.lane1_framing_err);
+            printf(" Reorder Stats:        Lost: Init=%u, Final=%u (Delta=%u) | Discarded: Init=%u, Final=%u (Delta=%u)\n",
+                   initial_diag.reorder_lost, final_diag.reorder_lost, (unsigned)d_lost,
+                   initial_diag.reorder_discarded, final_diag.reorder_discarded, (unsigned)d_disc);
+            printf(" Output FIFO Overflow: %s (Dropped=%u samples)\n",
+                   final_diag.fifo_overflow ? "YES" : "NO", (unsigned int)final_diag.drop_count);
+            printf(" Link Framing Errors:  L0=%u (Total=%u), L1=%u (Total=%u)\n",
+                   (unsigned)d_l0_fr, (unsigned)final_diag.lane0_framing_err,
+                   (unsigned)d_l1_fr, (unsigned)final_diag.lane1_framing_err);
+        }
         if (verify_packets) {
             printf(" Header Mismatches:    %zu\n", header_errors);
             printf(" Sequence Discontinuities: %zu\n", seq_drops);
@@ -230,7 +274,10 @@ int main(int argc, char *argv[]) {
                    (header_errors == 0 && seq_drops == 0 && trailer_errors == 0) ? "PASS (100% Data Integrity)" : "FAIL");
         }
         printf("=======================================================\n\n");
+        fflush(stdout);
     }
 
+    fflush(stdout);
+    fflush(stderr);
     return (verify_packets && (header_errors > 0 || seq_drops > 0 || trailer_errors > 0)) ? 1 : 0;
 }

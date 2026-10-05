@@ -137,7 +137,22 @@ int dma_ring_acquire(dma_ring_t *ring, const uint8_t **buf_out, size_t *len_out,
         return 0;
     }
 
-    /* Physical Hardware Polling */
+    /* Physical Hardware Polling with fast user-space spin */
+    for (int spin = 0; spin < 25000; spin++) {
+        volatile axi_dma_desc_t *d = &ring->descs[ring->tail_idx];
+        uint32_t stat = d->status;
+
+        if (stat & AXI_DMA_DESC_STAT_COMPLETED) {
+            uint32_t bytes = AXI_DMA_DESC_STAT_BYTES(stat);
+            *buf_out = ring->buf_ptrs[ring->tail_idx];
+            *len_out = (bytes > 0 && bytes <= ring->buf_size) ? bytes : ring->buf_size;
+            ring->total_packets++;
+            ring->total_bytes += *len_out;
+            return 0;
+        }
+        __asm__ volatile("" ::: "memory");
+    }
+
     uint64_t start_us = get_time_us();
     while (1) {
         volatile axi_dma_desc_t *d = &ring->descs[ring->tail_idx];
@@ -157,7 +172,7 @@ int dma_ring_acquire(dma_ring_t *ring, const uint8_t **buf_out, size_t *len_out,
         if (elapsed_us >= (uint64_t)timeout_ms * 1000ULL) {
             return -ETIMEDOUT;
         }
-        usleep(50);
+        usleep(10);
     }
 }
 
@@ -168,6 +183,11 @@ int dma_ring_release(dma_ring_t *ring) {
     volatile axi_dma_desc_t *d = &ring->descs[ring->tail_idx];
     d->status = 0;
     d->control = (uint32_t)ring->buf_size;
+
+    /* Advance hardware TAILDESC to re-arm this descriptor for DMA reuse */
+    uint32_t tail_phys = (uint32_t)(WIFISDR_MEM_BASE_ADDR + WIFISDR_DESC_PHYS_OFFSET +
+                                    (ring->tail_idx * sizeof(axi_dma_desc_t)));
+    ring->dma_regs[AXI_DMA_S2MM_TAILDESC / 4] = tail_phys;
 
     ring->tail_idx = (ring->tail_idx + 1) % ring->num_descs;
     return 0;

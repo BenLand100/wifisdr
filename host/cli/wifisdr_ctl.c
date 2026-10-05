@@ -18,6 +18,10 @@ static void print_usage(const char *prog) {
     printf("      --esp-reset     Hardware pulse reset to ESP32 (reboots chip)\n");
     printf("      --esp-hold      Assert hardware reset (holds ESP32 button down)\n");
     printf("      --esp-release   Release hardware reset (lets ESP32 run)\n");
+    printf("      --phase-step <N> Step MMCM phase by N steps (+N forward, -N backward, ~14.9 ps/step)\n");
+    printf("      --phase-reset   Reset MMCM phase counter tracking to 0\n");
+    printf("      --data-late <H> Set data_late bitmask 0xL1L0 (e.g. 0x0000 or 0xFFFF)\n");
+    printf("      --pin-errors    Read per-pin marker bit error counts for all 16 pins\n");
     printf("  -h, --help          Show this help message\n");
 }
 
@@ -42,6 +46,10 @@ int main(int argc, char *argv[]) {
     bool esp_hold = false;
     bool esp_release = false;
     bool show_status = false;
+    int phase_steps_req = 0;
+    bool phase_reset = false;
+    int data_late_val = -1;
+    bool show_pin_errors = false;
 
     static struct option long_opts[] = {
         {"status",      no_argument,       0, 's'},
@@ -55,6 +63,10 @@ int main(int argc, char *argv[]) {
         {"esp-reset",   no_argument,       0, 1001},
         {"esp-hold",    no_argument,       0, 1002},
         {"esp-release", no_argument,       0, 1003},
+        {"phase-step",  required_argument, 0, 1004},
+        {"phase-reset", no_argument,       0, 1005},
+        {"data-late",   required_argument, 0, 1006},
+        {"pin-errors",  no_argument,       0, 1007},
         {"help",        no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
@@ -79,6 +91,10 @@ int main(int argc, char *argv[]) {
             case 1001: esp_pulse = true; break;
             case 1002: esp_hold = true; break;
             case 1003: esp_release = true; break;
+            case 1004: phase_steps_req = atoi(optarg); break;
+            case 1005: phase_reset = true; break;
+            case 1006: data_late_val = (int)strtoul(optarg, NULL, 0); break;
+            case 1007: show_pin_errors = true; break;
             case 'h':
             default:
                 print_usage(argv[0]);
@@ -107,6 +123,32 @@ int main(int argc, char *argv[]) {
         wifisdr_ctrl_esp_reset(&ctrl, false);
     }
 
+    if (phase_reset) {
+        printf("[WiFiSDR] Resetting MMCM phase step tracking counter to 0...\n");
+        wifisdr_ctrl_phase_reset(&ctrl);
+    }
+
+    if (phase_steps_req != 0) {
+        bool inc = (phase_steps_req > 0);
+        int steps = inc ? phase_steps_req : -phase_steps_req;
+        printf("[WiFiSDR] Shifting MMCM phase by %d steps (%s, ~%.1f ps, ~%.1f deg)...\n",
+               phase_steps_req, inc ? "forward" : "backward",
+               (double)steps * 14.88, (double)steps * 14.88 * 360.0 / 4166.7);
+        for (int i = 0; i < steps; i++) {
+            if (wifisdr_ctrl_phase_step(&ctrl, inc) != 0) {
+                fprintf(stderr, "Error: Phase step %d failed or timed out.\n", i);
+                break;
+            }
+        }
+    }
+
+    if (data_late_val >= 0) {
+        uint8_t l0 = (uint8_t)(data_late_val & 0xFF);
+        uint8_t l1 = (uint8_t)((data_late_val >> 8) & 0xFF);
+        printf("[WiFiSDR] Setting data_late masks: Lane 1=0x%02X, Lane 0=0x%02X\n", l1, l0);
+        wifisdr_ctrl_set_data_late(&ctrl, l0, l1);
+    }
+
     if (mode_to_set >= 0) {
         const char *names[] = {"Live Radio (ESP32)", "Monotonic Ramp", "Complex CW Sinusoid", "PRBS Noise"};
         printf("[WiFiSDR] Configuring PL streaming mode: %s (Rate Divider: %u)...\n",
@@ -114,7 +156,22 @@ int main(int argc, char *argv[]) {
         wifisdr_ctrl_set_mode(&ctrl, (wifisdr_test_mode_t)mode_to_set, rate_div);
     }
 
-    if (show_status || (mode_to_set < 0 && !do_reset)) {
+    if (show_pin_errors) {
+        printf("\n=======================================================\n");
+        printf(" WiFiSDR Per-Pin Marker Bit Error Counters\n");
+        printf("=======================================================\n");
+        for (unsigned l = 0; l < 2; l++) {
+            printf("--- Lane %u (Core %u) ---\n", l, l);
+            for (unsigned p = 0; p < 8; p++) {
+                uint32_t cnt = 0;
+                wifisdr_ctrl_get_pin_err(&ctrl, l, p, &cnt);
+                printf("  Pin %u: %u errors\n", p, (unsigned)cnt);
+            }
+        }
+        printf("=======================================================\n\n");
+    }
+
+    if (show_status || (mode_to_set < 0 && !do_reset && phase_steps_req == 0 && data_late_val < 0 && !show_pin_errors)) {
         wifisdr_diag_info_t diag;
         wifisdr_ctrl_get_diag(&ctrl, &diag);
 
@@ -139,7 +196,21 @@ int main(int argc, char *argv[]) {
                (unsigned)diag.raw_pins, (unsigned)((diag.raw_pins >> 8) & 0xFF), (unsigned)(diag.raw_pins & 0xFF));
         printf(" Frame Counter:       %u frames (%llu bytes)\n",
                (unsigned)diag.frame_count, (unsigned long long)diag.frame_count * WIFISDR_PACKET_SIZE);
-        printf(" Sequence ID (Last):  0x%04X\n", (unsigned)diag.sequence_id);
+        printf(" Sequence ID (Last):  0x%08X\n", (unsigned)diag.sequence_id);
+        printf(" Reorder Stats (0x14): Lost=%u, Discarded=%u\n",
+               (unsigned)diag.reorder_lost, (unsigned)diag.reorder_discarded);
+        printf(" Link Errors  (0x18): L0 Framing=%u, L1 Framing=%u | L0 Csum=%u, L1 Csum=%u\n",
+               (unsigned)diag.lane0_framing_err, (unsigned)diag.lane1_framing_err,
+               (unsigned)diag.lane0_csum_err, (unsigned)diag.lane1_csum_err);
+        printf(" Output FIFO  (0x1C): Overflow=%s, Discarded Samples=%u\n",
+               diag.fifo_overflow ? "YES" : "NO", (unsigned)diag.drop_count);
+        printf(" MMCM Phase   (0x20): Steps=%d (~%.1f ps, ~%.1f deg), Busy=%s\n",
+               (int)diag.phase_steps, (double)diag.phase_steps * 14.88, (double)diag.phase_steps * 14.88 * 360.0 / 4166.7,
+               diag.ps_busy ? "YES" : "NO");
+        printf(" Data Late    (0x24): L1=0x%02X, L0=0x%02X\n",
+               (unsigned)diag.lane1_data_late, (unsigned)diag.lane0_data_late);
+        printf(" End Markers  (0x2C): L1 Errors=%u, L0 Errors=%u\n",
+               (unsigned)diag.lane1_end_err, (unsigned)diag.lane0_end_err);
         printf("=======================================================\n\n");
     }
 

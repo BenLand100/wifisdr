@@ -6,14 +6,13 @@
 set script_dir [file dirname [file normalize [info script]]]
 source [file join $script_dir "settings.tcl"]
 
-# 1. Open or Re-create Block Design Project
+# 1. Clean & Create Block Design Project
 if {[file exists [file join $build_dir "${proj_name}.xpr"]]} {
-    puts "Opening existing project ${proj_name}..."
-    open_project [file join $build_dir "${proj_name}.xpr"]
-} else {
-    puts "Creating project and block design..."
-    source [file join $script_dir "create_bd.tcl"]
+    puts "Cleaning stale project ${proj_name}..."
+    file delete -force $build_dir
 }
+puts "Creating project and block design..."
+source [file join $script_dir "create_bd.tcl"]
 
 # 2. Add Constraints
 if {[get_files -quiet [file tail $constraints_file]] eq ""} {
@@ -24,7 +23,6 @@ if {[get_files -quiet [file tail $constraints_file]] eq ""} {
 # 3. Generate Block Design Targets
 puts "Generating Block Design targets..."
 set bd_file [get_files ${bd_name}.bd]
-reset_target all $bd_file
 generate_target all $bd_file
 export_ip_user_files -of_objects $bd_file -no_script -sync -force -quiet
 
