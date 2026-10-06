@@ -25,7 +25,7 @@
 
 set -euo pipefail
 
-TARGET_IP="${WIFISDR_IP:-192.168.1.217}"
+TARGET_IP="${WIFISDR_IP:-192.168.1.215}"
 TARGET_USER="root"
 TARGET_PASS="root"
 

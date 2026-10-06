@@ -1,6 +1,6 @@
 #!/bin/bash
 # Connect to WiFiSDR MicroZed via SSH with WarnWeakCrypto disabled
-TARGET_IP="${WIFISDR_IP:-192.168.1.217}"
+TARGET_IP="${WIFISDR_IP:-192.168.1.215}"
 
 SSH_OPTS=(
     -F /dev/null

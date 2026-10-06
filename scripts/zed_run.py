@@ -10,9 +10,10 @@ import argparse
 import serial
 import subprocess
 
+import os
 DEFAULT_PORT = "/dev/ttyUSB0"
 DEFAULT_BAUD = 115200
-DEFAULT_IP = "192.168.1.217"
+DEFAULT_IP = os.environ.get("WIFISDR_IP", "192.168.1.215")
 
 import shutil
 
@@ -64,8 +65,8 @@ def run_serial_cmd(cmd, port=DEFAULT_PORT, timeout=5.0):
                 s.write(b"root\n")
                 time.sleep(0.5)
             else:
-                s.write(b"\n")
-                time.sleep(0.5)
+                s.write(b"\x03\n")
+                time.sleep(0.3)
             buf = s.read(s.in_waiting or 2048).decode("utf-8", errors="replace")
 
         # Now send the actual command

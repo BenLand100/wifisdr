@@ -510,8 +510,19 @@ void capture_core0_run(void) {
             case CAPTURE_MODE_LIVE_RADIO:
             default: {
                 link_gpio_set_mode(true);
-                for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
-                    fill_sentinels(b, 0, LINK_RING_PAIRS);
+                if (s_capture_mode == CAPTURE_MODE_FRAMED_RAMP) {
+                    for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
+                        uint32_t *p = bank_ptr(b);
+                        for (unsigned k = 0; k < LINK_RING_PAIRS; k++) {
+                            uint32_t i_samp = k & 0x3FFu;
+                            uint32_t q_samp = (k ^ 0x200u) & 0x3FFu;
+                            p[k] = (q_samp << 10) | i_samp;
+                        }
+                    }
+                } else {
+                    for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
+                        fill_sentinels(b, 0, LINK_RING_PAIRS);
+                    }
                 }
                 s_ring.start[0] = 0;
                 s_ring.end_probe[0] = LINK_THRESHOLD_PAIRS;

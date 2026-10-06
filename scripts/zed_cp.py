@@ -18,7 +18,7 @@ import serial
 
 DEFAULT_PORT = "/dev/ttyUSB0"
 DEFAULT_BAUD = 115200
-DEFAULT_IP = os.environ.get("WIFISDR_IP", "192.168.1.217")
+DEFAULT_IP = os.environ.get("WIFISDR_IP", "192.168.1.215")
 
 def md5_file(filepath):
     h = hashlib.md5()
