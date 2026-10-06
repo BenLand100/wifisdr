@@ -50,10 +50,16 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   [Step 10] Hardware Assembly, First Boot & Remote SSH Connection (Completed)
      │
      ▼
-  [Step 11] End-to-End System Validation, CRC Checks & Tuning
+  [Step 11] Transition to True eSpDR SIMD Ping-Pong Architecture & Validation (Completed)
+     │
+     ▼
+  [Step 12] Dual-Lane Concurrent Overlapping Transmission for Full 80 MHz Bandwidth (Completed)
+     │
+     ▼
+  [Step 13] Hardware RF Synthesizer Tuning (FREQ) & Analog Front-End Gain (GAIN) (Completed)
      │
      ▼ (Stretch Goal)
-  [Step 12] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
+  [Step 14] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation (Pending)
 ```
 
 ---
@@ -365,23 +371,33 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 13: Hardware RF Synthesizer Tuning (`FREQ`) & Analog Front-End Gain (`GAIN`)
-* **Status**: Pending
+* **Status**: Completed
 * **Goal**: Implement physical register writes for the ESP32-S3 Wi-Fi transceiver's LC VCO frequency synthesizer and LNA/VGA analog gain stages to replace the simulated stubs in `esp32/main/radio.c`.
 * **Key Tasks**:
-  - Map physical RF synthesizer and capacitor-bank registers in the Wi-Fi baseband/modem.
-  - Implement actual capacitor sweep to find true VCO lock window across 2.4 GHz ISM (channels 1-14) and extended 1.84 - 2.79 GHz reach (with 5/6 LO conversion mode).
-  - Map physical RF front-end attenuation/gain registers (LNA, VGA, mixer bias).
-  - Out-of-band Retune Coordination:
-    - When a `FREQ` command arrives, temporarily pause the AXI DMA streaming loop for ~1-2 ms.
-    - Execute PLL synthesizer reprogramming and capacitor sweep.
-    - Verify PLL lock, then resume gapless 80 MSPS streaming.
+  - Mapped physical RF synthesizer, SDM divisor, and capacitor-bank registers in the Wi-Fi baseband/modem (`I2C_RFPLL 0x62`, `I2C_SDM 0x63`, `I2C_CKGEN 0x65`, `I2C_BB_FILTER 0x67`, `RFPLL_OWNER_REG 0x6000E0C4`).
+  - Implemented 512-code capacitor sweep using physical lock detector (`I2C_RFPLL reg 12 bits [3:2] == 0`) with midpoint selection for maximum thermal stability.
+  - Implemented 5/6 LO conversion mode (CKGEN block `0x65`, register `0`, bit 4 = `0x10`) below 2210 MHz, expanding tuning envelope from 1.84167 GHz to 2.790 GHz.
+  - Implemented Wi-Fi AGC bypass and PBUS direct analog gain staging (`pbus_write` to RF LNA and BB VGA stages).
+  - Implemented live out-of-band retuning coordination during continuous 80 MSPS streaming with hardware pacing cycle resynchronization (`target_cycle = cpu_cycles()`), preventing frame bursts or buffer overflows.
 * **Artifacts**:
-  - `esp32/main/radio.c`
-  - `esp32/main/radio.h`
-  - `docs/ESP32S3_RADIO_SDR.md`
+  - [`esp32/main/radio.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/radio.c)
+  - [`esp32/main/radio.h`](file:///home/benland100/Desktop/wifisdr/esp32/main/radio.h)
+  - [`esp32/main/capture.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/capture.c)
+  - [`esp32/main/CMakeLists.txt`](file:///home/benland100/Desktop/wifisdr/esp32/main/CMakeLists.txt)
+  - [`docs/ESP32S3_RADIO_SDR.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32S3_RADIO_SDR.md)
 * **Verification**:
-  - Spectrum analyzer / SDR test transmitter verifies LO tuning moves to commanded frequencies.
-  - `rtl_tcp_server` client (e.g. SDR++) successfully tunes frequencies and receives RF signals.
+  - Dual-core ESP32-S3 firmware flashed and boot-verified with automatic PHY calibration (`I (190) phy_init: Saving new calibration data`).
+  - Physical capacitor sweep verified across 8 discrete frequencies spanning 1.85 GHz to 2.70 GHz with 100% PLL lock (`lock=1`):
+    - 1850 MHz (5/6 mode): cap 368 (window 363..373, len 11)
+    - 1900 MHz (5/6 mode): cap 314 (window 310..319, len 10)
+    - 2000 MHz (5/6 mode): cap 220 (window 215..225, len 11)
+    - 2412 MHz (Normal mode): cap 211 (window 206..216, len 11)
+    - 2440 MHz (Normal mode): cap 191 (window 187..196, len 10)
+    - 2484 MHz (Normal mode): cap 162 (window 157..167, len 11)
+    - 2600 MHz (Normal mode): cap 90 (window 86..95, len 10)
+    - 2700 MHz (Normal mode): cap 36 (window 31..41, len 11)
+  - Analog gain changes verified via `GAIN 48` updating hardware AGC and PBUS stages (`rf_gain=0x100`, `bb_gain=0x18E`).
+  - Live on-the-fly retuning verified during active streaming: tuned between 2440 MHz, 2412 MHz, and 2000 MHz without interrupting DMA streaming (261–286 MB/s, 68–75 MSPS, 0 framing errors).
 
 ---
 

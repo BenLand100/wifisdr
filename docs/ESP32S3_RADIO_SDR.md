@@ -135,24 +135,73 @@ When an SDR application (e.g., SDR++, GQRX, GNU Radio) tunes the frequency via `
 ```
 
 ### 1. Serial Command Format
-* **Baud Rate**: 115,200 baud (8N1) on ESP32-S3 UART0 (or auxiliary serial link).
+* **Baud Rate**: 115,200 baud (8N1) on ESP32-S3 UART0 and native USB-Serial-JTAG (`/dev/ttyACM0`).
 * **Command Strings**:
-  * `FREQ <hz>\n`: Tunes RF center frequency (e.g., `FREQ 2412000000` for Wi-Fi Channel 1).
-  * `GAIN <0..31>\n`: Sets RF low-noise amplifier (LNA) and baseband programmable gain amplifier (PGA).
+  * `FREQ <hz>\n`: Tunes RF center frequency (e.g., `FREQ 2412000000` for Wi-Fi Channel 1). Range: 1,841,666,667 Hz to 2,790,000,000 Hz.
+  * `GAIN <0..63>\n`: Sets RF low-noise amplifier (LNA) and baseband programmable gain amplifier (PGA).
+  * `STATUS\n`: Returns streaming state, frequency, normal vs 5/6 mode, PLL lock flag, median capacitor code, lock window boundaries, and gain stages.
 
 ### 2. Frequency Synthesizer Algorithm (`radio_set_frequency`)
-* **Frequency Range**: 2400.000 MHz to 2484.000 MHz.
+* **Frequency Range**: 1,841.67 MHz to 2,790.00 MHz.
 * **LO Conversion Mode**:
-  * **Normal Mode** ($\ge 2440\text{ MHz}$, Channels 7–14):
-    $$f_{\text{target}} = f_{\text{RF}}$$
-  * **5/6 LO Mode** ($< 2440\text{ MHz}$, Channels 1–6):
-    The internal mixer uses a 5/6 prescaler to avoid spurious harmonics near baseband, requiring the RF PLL to run at:
-    $$f_{\text{target}} = \frac{6}{5} \times f_{\text{RF}}$$
+  * **Normal Mode** ($\ge 2210\text{ MHz}$):
+    $$\text{step\_hz} = 30,000,000\text{ Hz}$$
+    $$\text{CKGEN Block } 0x65 \text{ Register } 0 \text{ Bit } 4 = 0$$
+  * **5/6 LO Mode** ($< 2210\text{ MHz}$):
+    $$\text{step\_hz} = 25,000,000\text{ Hz}$$
+    $$\text{CKGEN Block } 0x65 \text{ Register } 0 \text{ Bit } 4 = 1 \text{ (Bit mask } 0x10\text{)}$$
 * **Fractional-N Sigma-Delta Modulator (SDM)**:
-  From the 40 MHz reference crystal:
-  $$\text{sdm\_val} = \left\lfloor\frac{f_{\text{target}} \times 2^{18}}{40\times 10^6}\right\rfloor$$
-* **Capacitor Trim Calibration**:
+  From the 40 MHz reference crystal and 24-bit SDM word:
+  $$\text{scaled} = \left\lfloor\frac{f_{\text{target}} \times 65536 + \text{step\_hz}/2}{\text{step\_hz}}\right\rfloor$$
+  $$\text{sdm\_val} = \text{scaled} - (32 \times 65536)$$
+  $$\text{pll\_hz} = \left\lfloor\frac{30,000,000 \times \text{scaled} + 32768}{65536}\right\rfloor$$
+  $$\text{effective\_lo\_hz} = \left\lfloor\frac{\text{step\_hz} \times \text{scaled} + 32768}{65536}\right\rfloor$$
+  The SDM word is written to I2C Block `0x63`:
+  - `reg 0 = 0x07`
+  - `reg 3 = (sdm_val >> 16) & 0xFF`
+  - `reg 4 = (sdm_val >> 8) & 0xFF`
+  - `reg 5 = sdm_val & 0xFF`
+  - `reg 0 = 0x17`
+* **PLL Calibration Sequence**:
+  1. Set software ownership in `RFPLL_OWNER_REG` (`0x6000E0C4`, bit 25).
+  2. Toggle PLL calibration in `I2C_RFPLL` (`0x62`) reg 0: bits `0x40`, `0x20` sequence.
+  3. Poll `I2C_RFPLL` reg 7 bit 1 until calibrated (max 100 polls of 20 µs).
+* **Capacitor Trim Calibration (Real Sweep)**:
   The on-chip LC VCO contains a 9-bit binary-weighted capacitor trim bank (codes $0 \dots 511$).
-  Upon tuning, the firmware sweeps the capacitor codes to determine the upper and lower boundaries of the PLL lock window, and sets the operating code to the exact midpoint for maximum thermal stability.
+  Upon tuning, the firmware sweeps all 512 capacitor codes using `I2C_RFPLL` reg 1 (`cap[7:0]`) and reg 2 bit 4 (`cap[8]`).
+  At each code (20 µs dwell), it checks lock detector `(I2C_RFPLL reg 12 >> 2) & 3 == 0`.
+  The firmware finds the longest contiguous interval of locked codes and sets the operational code to the median:
+  $$\text{cap\_code} = \text{best\_start} + \left\lfloor\frac{\text{best\_length} - 1}{2}\right\rfloor$$
+* **Empirical Silicon Lock Windows (Measured on Target)**:
+  | Frequency | Mode | Median Cap | Lock Window | Window Width |
+  |---|---|---|---|---|
+  | 1850 MHz | 5/6 | 368 | 363 .. 373 | 11 codes |
+  | 1900 MHz | 5/6 | 314 | 310 .. 319 | 10 codes |
+  | 2000 MHz | 5/6 | 220 | 215 .. 225 | 11 codes |
+  | 2412 MHz | Normal | 211 | 206 .. 216 | 11 codes |
+  | 2440 MHz | Normal | 191 | 187 .. 196 | 10 codes |
+  | 2484 MHz | Normal | 162 | 157 .. 167 | 11 codes |
+  | 2600 MHz | Normal | 90 | 86 .. 95 | 10 codes |
+  | 2700 MHz | Normal | 36 | 31 .. 41 | 11 codes |
+
+### 3. Analog Front-End Gain Control (`radio_set_gain`)
+* **AGC Forcing**:
+  - `AGC_CTRL_REG` (`0x6001C01C`): bits 16..22 set to `0x7F`.
+  - `AGC_DISABLE_REG` (`0x6001C034`): bit 7 set to `1` (disables Wi-Fi hardware AGC).
+  - `AGC_RX_FORCE_REG` (`0x6001C080`): bit 0 set to `1` (forces receive mode).
+  - `AGC_GAIN_FORCE_REG` (`0x6001C02C`): bits 24..30 set to gain index (0..63), bit 23 forced.
+* **PBUS Direct Stage Configuration**:
+  - `PBUS_CTRL_REG` (`0x60006104`): bit 0 set to 1 (takes CPU ownership of PBUS).
+  - `pbus_write(1, 2, rf_gain)` writes physical RF LNA stage.
+  - `pbus_write(0, 1, bb_gain)` writes physical Baseband VGA stage.
+
+### 4. Out-of-Band Retune Coordination During Active 80 MSPS Streaming
+* When a `FREQ` command arrives while streaming:
+  1. If in `CAPTURE_MODE_LIVE_RADIO`, the DMA dump engine is momentarily stopped (`DUMP_CTRL_REG &= ~DUMP_CTRL_RUN`).
+  2. RF PLL reprogramming, SDM update, and 512-code capacitor sweep execute on Core 0 (~10 ms).
+  3. If in `CAPTURE_MODE_LIVE_RADIO`, the DMA dump engine is restarted.
+  4. Pacing cycle reference `target_cycle` is immediately resynchronized:
+     $$\text{target\_cycle} = \text{cpu\_cycles}()$$
+     This prevents Core 0 from bursting queued frames to catch up after the 10 ms calibration pause, maintaining smooth, continuous 80 MSPS transmission without FIFO overflow or link dropouts.
 
 

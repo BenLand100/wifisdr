@@ -210,7 +210,7 @@ static void handle_char(char ch) {
     if (ch == '\n' || ch == '\r') {
         if (cmd_idx > 0) {
             cmd_buf[cmd_idx] = '\0';
-            char resp[128];
+            char resp[256];
             if (strcmp(cmd_buf, "PING") == 0) {
                 send_response("PONG\n");
             } else if (strcmp(cmd_buf, "START") == 0) {
@@ -275,9 +275,24 @@ static void handle_char(char ch) {
                     send_response(resp);
                 }
             } else if (strcmp(cmd_buf, "STATUS") == 0) {
-                snprintf(resp, sizeof(resp), "STATUS: streaming=%d mode=%d seq=%lu pins=0x%04X\n",
+                radio_status_t rstat;
+                radio_get_status(&rstat);
+                snprintf(resp, sizeof(resp),
+                         "STATUS: streaming=%d mode=%d seq=%lu freq=%lu pll_hz=%lu lo_mode=%s lock=%d cap=%u win=%u..%u (len=%u) gain=%u rf_gain=0x%03X bb_gain=0x%03X pins=0x%04X\n",
                          (int)s_streaming_active, (int)s_capture_mode,
-                         (unsigned long)s_global_seq, (unsigned int)s_static_pin_val);
+                         (unsigned long)s_global_seq,
+                         (unsigned long)rstat.freq_hz,
+                         (unsigned long)rstat.pll_hz,
+                         (rstat.mode == RADIO_LO_5_6THS) ? "5/6" : "norm",
+                         (int)rstat.is_locked,
+                         (unsigned int)rstat.cap_code,
+                         (unsigned int)rstat.cap_min,
+                         (unsigned int)rstat.cap_max,
+                         (unsigned int)rstat.cap_width,
+                         (unsigned int)rstat.gain_index,
+                         (unsigned int)rstat.rf_gain,
+                         (unsigned int)rstat.bb_gain,
+                         (unsigned int)s_static_pin_val);
                 send_response(resp);
             } else {
                 snprintf(resp, sizeof(resp), "ERR: UNKNOWN COMMAND '%s'\n", cmd_buf);
@@ -368,12 +383,26 @@ static void run_alternating_lane(unsigned lane, uint32_t base_cycle, void (*tran
         if (lane == 0) {
             poll_uart_commands();
             if (s_retune_pending) {
-                radio_set_frequency(s_pending_freq_hz);
+                if (s_capture_mode == CAPTURE_MODE_LIVE_RADIO) {
+                    REG_WRITE(DUMP_CTRL_REG, REG_READ(DUMP_CTRL_REG) & ~DUMP_CTRL_RUN);
+                }
+                bool ok = radio_set_frequency(s_pending_freq_hz);
+                if (s_capture_mode == CAPTURE_MODE_LIVE_RADIO) {
+                    REG_WRITE(DUMP_CTRL_REG, DUMP_CTRL_CIRCULAR | DUMP_CTRL_RUN);
+                }
                 s_retune_pending = false;
+                target_cycle = cpu_cycles();
+                char r_msg[64];
+                snprintf(r_msg, sizeof(r_msg), "%s: FREQ %lu (locked=%d)\n",
+                         ok ? "OK" : "ERR", (unsigned long)s_pending_freq_hz, (int)ok);
+                send_response(r_msg);
             }
             if (s_gain_pending) {
                 radio_set_gain(s_pending_gain);
                 s_gain_pending = false;
+                char g_msg[64];
+                snprintf(g_msg, sizeof(g_msg), "OK: GAIN %u\n", (unsigned int)s_pending_gain);
+                send_response(g_msg);
             }
             if (!s_streaming_active) break;
         }
@@ -476,12 +505,19 @@ void capture_core0_run(void) {
         poll_uart_commands();
 
         if (s_retune_pending) {
-            radio_set_frequency(s_pending_freq_hz);
+            bool ok = radio_set_frequency(s_pending_freq_hz);
             s_retune_pending = false;
+            char r_msg[64];
+            snprintf(r_msg, sizeof(r_msg), "%s: FREQ %lu (locked=%d)\n",
+                     ok ? "OK" : "ERR", (unsigned long)s_pending_freq_hz, (int)ok);
+            send_response(r_msg);
         }
         if (s_gain_pending) {
             radio_set_gain(s_pending_gain);
             s_gain_pending = false;
+            char g_msg[64];
+            snprintf(g_msg, sizeof(g_msg), "OK: GAIN %u\n", (unsigned int)s_pending_gain);
+            send_response(g_msg);
         }
 
         if (!s_start_requested && !s_streaming_active) {

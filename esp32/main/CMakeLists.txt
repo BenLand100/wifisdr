@@ -16,4 +16,5 @@ idf_component_register(
         esp_rom
         freertos
         esp_driver_gpio
+        esp_phy
 )

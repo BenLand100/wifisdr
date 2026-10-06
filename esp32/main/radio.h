@@ -18,7 +18,7 @@ extern "C" {
  */
 
 #define RADIO_DEFAULT_LO_HZ   2440000000u
-#define RADIO_MIN_LO_HZ       1842000000u
+#define RADIO_MIN_LO_HZ       1841666667u
 #define RADIO_MAX_LO_HZ       2790000000u
 #define RADIO_LO_SWITCH_HZ    2210000000u
 
@@ -28,12 +28,18 @@ enum radio_lo_mode {
 };
 
 typedef struct {
-    uint32_t freq_hz;
-    enum radio_lo_mode mode;
-    uint32_t sdm_val;
-    uint16_t cap_code;
-    bool is_locked;
-    uint8_t gain_index;
+    uint32_t freq_hz;       /* Effective receive LO in Hz */
+    uint32_t pll_hz;        /* Normal PLL coordinate in Hz */
+    enum radio_lo_mode mode;/* Normal (0) or 5/6 LO mode (1) */
+    uint32_t sdm_val;       /* 24-bit SDM divisor word */
+    uint16_t cap_code;      /* Median locked capacitor code (0..511) */
+    uint16_t cap_min;       /* Lowest locked capacitor code */
+    uint16_t cap_max;       /* Highest locked capacitor code */
+    uint16_t cap_width;     /* Width of lock window in codes */
+    bool is_locked;         /* True if PLL locked with valid window */
+    uint8_t gain_index;     /* Gain selector index (0..63) */
+    uint16_t rf_gain;       /* Hardware RF gain stage code */
+    uint16_t bb_gain;       /* Hardware Baseband gain stage code */
 } radio_status_t;
 
 /**
@@ -44,14 +50,14 @@ bool radio_init(void);
 /**
  * @brief Tune the RF PLL to the requested frequency in Hz.
  * Sweeps the 512-code capacitor bank and selects the median locked capacitor setting.
- * @param freq_hz Target LO frequency in Hz (1842000000 to 2790000000).
+ * @param freq_hz Target LO frequency in Hz (1841666667 to 2790000000).
  * @return true if PLL locked successfully, false otherwise.
  */
 bool radio_set_frequency(uint32_t freq_hz);
 
 /**
  * @brief Set the analog receive gain stages (RF LNA and Baseband PGA).
- * @param gain_code Gain table index (0..31).
+ * @param gain_code Gain table index (0..63).
  */
 void radio_set_gain(uint8_t gain_code);
 
