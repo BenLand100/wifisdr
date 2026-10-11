@@ -50,6 +50,7 @@ typedef struct {
     uint32_t current_freq_hz;
     uint32_t current_rate_hz;
     int current_gain_tenth_db;
+    pthread_mutex_t uart_mutex;
 } server_ctx_t;
 
 #include <termios.h>
@@ -106,9 +107,11 @@ static void *esp32_uart_reader(void *arg) {
 /* Translate tuning commands to ESP32 radio UART */
 static void send_esp32_cmd(server_ctx_t *ctx, const char *cmd) {
     if (ctx->esp32_uart_fd >= 0) {
+        pthread_mutex_lock(&ctx->uart_mutex);
         write(ctx->esp32_uart_fd, cmd, strlen(cmd));
         write(ctx->esp32_uart_fd, "\n", 1);
         tcdrain(ctx->esp32_uart_fd);
+        pthread_mutex_unlock(&ctx->uart_mutex);
     }
     printf("[ESP32-CMD] %s\n", cmd);
 }
@@ -224,6 +227,18 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
         return;
     }
 
+    /* Reset PL output FIFO and start DMA on demand */
+    wifisdr_ctrl_reset(&ctx->ctrl);
+    if (dma_ring_start(&ctx->ring) != 0) {
+        fprintf(stderr, "Error: Failed to start DMA engine for client.\n");
+        close(client_fd);
+        return;
+    }
+
+    /* Start ESP32 radio streaming */
+    printf("[rtl_tcp] Streaming IQ samples to client...\n");
+    send_esp32_cmd(ctx, "START");
+
     /* Start client command receiver thread */
     pthread_t cmd_th;
     client_worker_arg_t *carg = (client_worker_arg_t *)malloc(sizeof(client_worker_arg_t));
@@ -232,24 +247,9 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     carg->client_active = true;
     pthread_create(&cmd_th, NULL, client_cmd_worker, carg);
 
-    /* Reset PL output FIFO and start DMA on demand */
-    wifisdr_ctrl_reset(&ctx->ctrl);
-    if (dma_ring_start(&ctx->ring) != 0) {
-        fprintf(stderr, "Error: Failed to start DMA engine for client.\n");
-        carg->client_active = false;
-        pthread_cancel(cmd_th);
-        pthread_join(cmd_th, NULL);
-        free(carg);
-        close(client_fd);
-        return;
-    }
-
     /* Allocate translation buffer for 8-bit unsigned IQ */
     size_t max_samples = WIFISDR_PACKET_SIZE;
     uint8_t *u8_buf = (uint8_t *)malloc(max_samples);
-
-    printf("[rtl_tcp] Streaming IQ samples to client...\n");
-    send_esp32_cmd(ctx, "START");
 
     struct timespec ts_init;
     clock_gettime(CLOCK_MONOTONIC, &ts_init);
@@ -400,6 +400,7 @@ int main(int argc, char *argv[]) {
 
     server_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
+    pthread_mutex_init(&ctx.uart_mutex, NULL);
     ctx.port = RTL_TCP_DEFAULT_PORT;
     ctx.bind_addr = "0.0.0.0";
     ctx.esp32_uart_fd = -1;
