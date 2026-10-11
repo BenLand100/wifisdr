@@ -18,6 +18,9 @@ static void print_usage(const char *prog) {
     printf("      --esp-reset     Hardware pulse reset to ESP32 (reboots chip)\n");
     printf("      --esp-hold      Assert hardware reset (holds ESP32 button down)\n");
     printf("      --esp-release   Release hardware reset (lets ESP32 run)\n");
+    printf("      --esp-bootloader Sequence ESP32 into ROM download bootloader mode (for flashing)\n");
+    printf("      --esp-boot-hold Hold ESP32 GPIO 0 LOW (assert boot strapping)\n");
+    printf("      --esp-boot-release Release ESP32 GPIO 0 HIGH (normal run strapping)\n");
     printf("      --esp-ping      Send PING to ESP32 over /dev/ttyPS1 and print response\n");
     printf("      --esp-status    Query ESP32 radio/streaming status over /dev/ttyPS1\n");
     printf("      --esp-start     Send START streaming command to ESP32\n");
@@ -97,6 +100,9 @@ int main(int argc, char *argv[]) {
     bool esp_pulse = false;
     bool esp_hold = false;
     bool esp_release = false;
+    bool esp_bootloader = false;
+    bool esp_boot_hold = false;
+    bool esp_boot_release = false;
     bool show_status = false;
     int phase_steps_req = 0;
     bool phase_reset = false;
@@ -117,6 +123,9 @@ int main(int argc, char *argv[]) {
         {"esp-reset",   no_argument,       0, 1001},
         {"esp-hold",    no_argument,       0, 1002},
         {"esp-release", no_argument,       0, 1003},
+        {"esp-bootloader", no_argument,    0, 1017},
+        {"esp-boot-hold",  no_argument,    0, 1018},
+        {"esp-boot-release", no_argument,  0, 1019},
         {"phase-step",  required_argument, 0, 1004},
         {"phase-reset", no_argument,       0, 1005},
         {"data-late",   required_argument, 0, 1006},
@@ -171,6 +180,9 @@ int main(int argc, char *argv[]) {
             case 1016:
                 esp_cmd_to_send = optarg;
                 break;
+            case 1017: esp_bootloader = true; break;
+            case 1018: esp_boot_hold = true; break;
+            case 1019: esp_boot_release = true; break;
             case 'h':
             default:
                 print_usage(argv[0]);
@@ -197,6 +209,21 @@ int main(int argc, char *argv[]) {
     if (esp_release) {
         printf("[WiFiSDR] Releasing ESP32 hardware reset (driving EN pin HIGH)...\n");
         wifisdr_ctrl_esp_reset(&ctrl, false);
+    }
+
+    if (esp_bootloader) {
+        printf("[WiFiSDR] Sequencing ESP32 into ROM download bootloader mode (GPIO 0 LOW, pulse EN)...\n");
+        wifisdr_ctrl_esp_enter_bootloader(&ctrl);
+    }
+
+    if (esp_boot_hold) {
+        printf("[WiFiSDR] Asserting ESP32 BOOT (holding GPIO 0 LOW)...\n");
+        wifisdr_ctrl_esp_boot(&ctrl, true);
+    }
+
+    if (esp_boot_release) {
+        printf("[WiFiSDR] Releasing ESP32 BOOT (driving GPIO 0 HIGH)...\n");
+        wifisdr_ctrl_esp_boot(&ctrl, false);
     }
 
     if (phase_reset) {
@@ -256,7 +283,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (show_status || (mode_to_set < 0 && !do_reset && phase_steps_req == 0 && data_late_val < 0 && !show_pin_errors && !esp_pulse && !esp_hold && !esp_release && !esp_cmd_to_send)) {
+    if (show_status || (mode_to_set < 0 && !do_reset && phase_steps_req == 0 && data_late_val < 0 && !show_pin_errors && !esp_pulse && !esp_hold && !esp_release && !esp_bootloader && !esp_boot_hold && !esp_boot_release && !esp_cmd_to_send)) {
         wifisdr_diag_info_t diag;
         wifisdr_ctrl_get_diag(&ctrl, &diag);
 

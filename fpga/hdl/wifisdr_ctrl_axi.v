@@ -5,6 +5,7 @@
 //         [0]   : cfg_test_mode_en (1=Synthetic Generator, 0=Live ESP32 GPIO)
 //         [2:1] : cfg_test_mode_sel (00=Ramp, 01=CW Tone, 10=PRBS)
 //         [4]   : cfg_esp_rst_n (1=Release ESP32, 0=Hold in reset)
+//         [5]   : cfg_esp_boot_n (1=Normal Run, 0=Bootloader / Download Mode)
 //         [15:8]: cfg_test_rate_div (Clock divider)
 //         [31]  : soft_rst
 //   0x04: SR (Status Register - Read Only):
@@ -64,6 +65,7 @@ module wifisdr_ctrl_axi #(
     output reg                               cfg_test_mode_en,
     output reg  [1:0]                        cfg_test_mode_sel,
     output reg                               cfg_esp_rst_n,
+    output reg                               cfg_esp_boot_n,
     output reg  [7:0]                        cfg_test_rate_div,
     output reg                               cfg_soft_rst,
     output reg  [7:0]                        cfg_lane0_data_late,
@@ -108,10 +110,11 @@ module wifisdr_ctrl_axi #(
             s_axi_wready        <= 1'b0;
             s_axi_bvalid        <= 1'b0;
             s_axi_bresp         <= 2'b00;
-            reg_ctrl            <= 32'h00000010; // Bit 4 default = 1 (ESP32 enabled / not in reset)
+            reg_ctrl            <= 32'h00000030; // Bits 4 & 5 default = 1 (ESP32 enabled, Boot normal)
             cfg_test_mode_en    <= 1'b0;
             cfg_test_mode_sel   <= 2'b00;
             cfg_esp_rst_n       <= 1'b1;         // Released by default
+            cfg_esp_boot_n      <= 1'b1;         // Released by default (Normal run)
             cfg_test_rate_div   <= 8'd0;
             cfg_soft_rst        <= 1'b0;
             cfg_lane0_data_late <= 8'h00;
@@ -157,6 +160,7 @@ module wifisdr_ctrl_axi #(
                         cfg_test_mode_en  <= s_axi_wdata[0];
                         cfg_test_mode_sel <= s_axi_wdata[2:1];
                         cfg_esp_rst_n     <= s_axi_wdata[4];
+                        cfg_esp_boot_n    <= s_axi_wdata[5];
                         cfg_test_rate_div <= s_axi_wdata[15:8];
                         cfg_soft_rst      <= s_axi_wdata[31];
                     end

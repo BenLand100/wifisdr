@@ -52,14 +52,19 @@ set_property PACKAGE_PIN W15 [get_ports {lane1_data[7]}]; # ESP GPIO 14 (IO_L10N
 set_property IOSTANDARD LVCMOS33 [get_ports {lane1_data[*]}]
 
 # ------------------------------------------------------------------------------
-# Hardware Reset Output to ESP32-S3 (EN / CHIP_PU pin)
-# Pin: U13 (Bank 34, IO_L3P_T0_DQS_34) on MBCC-BK0 Header J5
-# Active-low: 0 = Reset asserted (held down), 1 = Released (normal run)
+# Hardware Reset & Boot Strapping Outputs to ESP32-S3 (EN & GPIO 0)
+# Pins: U13 (EN / esp_rst_n), V13 (GPIO 0 / esp_boot_n) on MBCC-BK0 Header J5
+# Active-low: 0 = Asserted, 1 = Released
 # ------------------------------------------------------------------------------
 set_property PACKAGE_PIN U13 [get_ports esp_rst_n]
 set_property IOSTANDARD LVCMOS33 [get_ports esp_rst_n]
 set_property DRIVE 8 [get_ports esp_rst_n]
 set_property SLEW SLOW [get_ports esp_rst_n]
+
+set_property PACKAGE_PIN V13 [get_ports esp_boot_n]
+set_property IOSTANDARD LVCMOS33 [get_ports esp_boot_n]
+set_property DRIVE 8 [get_ports esp_boot_n]
+set_property SLEW SLOW [get_ports esp_boot_n]
 
 # ------------------------------------------------------------------------------
 # Control UART0 EMIO to ESP32-S3 (GPIO 44 RX, GPIO 43 TX)

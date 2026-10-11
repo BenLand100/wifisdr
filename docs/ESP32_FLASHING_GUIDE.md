@@ -54,23 +54,23 @@ idf.py -p /dev/ttyACM0 flash
 ./esp32/flash.sh /dev/ttyACM0
 ```
 
-### Method C: Direct Flashing via `esptool`
+### Method D: Remote Network Flashing via MicroZed (No USB Serial Connection Required)
+Because the ESP32-S3 `EN` pin (pin `U13`) and `GPIO 0` BOOT pin (pin `V13`) are connected directly to the MicroZed PL, and UART0 TX/RX (`GPIO 43/44`) are routed via EMIO UART0 to `/dev/ttyPS1`, the ESP32 can be reprogrammed completely headlessly over the network from the development host without any USB connection to the ESP32:
+
 ```bash
-esptool --chip esp32s3 \
-        --port /dev/ttyACM0 \
-        --baud 460800 \
-        --before default_reset \
-        --after hard_reset \
-        write_flash \
-        --flash_mode dio \
-        --flash_freq 80m \
-        0x0 esp32/build/bootloader/bootloader.bin \
-        0x8000 esp32/build/partition_table/partition-table.bin \
-        0x10000 esp32/build/wifisdr_esp32.bin
+# 1. Automatic remote flash (auto-sequences bootloader, bridges UART, flashes at 115200 baud, reboots):
+./esp32/flash.sh --remote 115200
+
+# 2. Or let flash.sh auto-detect: if no local /dev/ttyACM* is found, it automatically defaults to the MicroZed bridge!
+./esp32/flash.sh
 ```
 
-> [!NOTE]
-> On native USB CDC (`/dev/ttyACM0`), software reset issued by flashing tools resets the CPU into the flasher stub, but does not toggle the physical `EN` line. Press the physical **RESET** button on the ESP32-S3 board after flashing to run the application from cold boot.
+#### How Remote Flashing Works Under the Hood:
+1. `wifisdr-ctl --esp-bootloader` asserts `esp_boot_n` (GPIO 0 LOW) and pulses `esp_rst_n` (EN LOW then HIGH).
+2. The ESP32 enters its internal ROM download bootloader.
+3. `/usr/bin/esp32_uart_bridge` binds to port 5000 on the MicroZed and bridges TCP socket traffic bi-directionally to `/dev/ttyPS1`.
+4. Host `esptool.py` connects to `socket://<MICROZED_IP>:5000` and writes bootloader, partition table, and app firmware images.
+5. On completion, `wifisdr-ctl --esp-reset` pulses EN HIGH to reboot the ESP32 into normal application mode, and the system daemon (`/etc/init.d/S90wifisdr restart`) reclaims `/dev/ttyPS1` and restarts `rtl_tcp_server`.
 
 ---
 
@@ -94,11 +94,11 @@ The firmware concurrently polls and mirrors responses to both the **USB-Serial-J
 | `FREQ <hz>\n` | Retunes RF PLL (e.g., `FREQ 2412000000`) | `OK: FREQ <hz>\n` |
 | `GAIN <0..63>\n` | Sets RF receiver baseband gain | `OK: GAIN <g>\n` |
 
-### Hardware Reset via PL (`ESP_RST_N`)
-The ESP32 `EN` (`CHIP_PU`) pin is connected to MicroZed PL Pin **`U13`** (Header `J5`, Bank 34).
-You can pulse or hold reset from the MicroZed Linux host using `wifisdr-ctl`:
+### Hardware Reset & Bootloader Pin Control via PL
+The ESP32 `EN` (`CHIP_PU`) pin is connected to MicroZed PL Pin **`U13`** (`L3P_T0_34`), and ESP32 `GPIO 0` (BOOT) is connected to MicroZed PL Pin **`V13`** (`L3N_T0_34`) on MBCC-BK0 Header `J5` (Bank 34, 3.3V).
+You can control reset and bootloader modes from the MicroZed Linux host using `wifisdr-ctl`:
 ```bash
-# Pulse hardware reset (10 ms low pulse):
+# Pulse hardware reset (50 ms low pulse):
 wifisdr-ctl --esp-reset
 
 # Assert and hold ESP32 in reset:
@@ -106,4 +106,11 @@ wifisdr-ctl --esp-hold
 
 # Release ESP32 from reset:
 wifisdr-ctl --esp-release
+
+# Sequence into ROM download bootloader (GPIO 0 LOW + pulse EN):
+wifisdr-ctl --esp-bootloader
+
+# Manually hold or release GPIO 0:
+wifisdr-ctl --esp-boot-hold
+wifisdr-ctl --esp-boot-release
 ```

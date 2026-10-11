@@ -47,14 +47,16 @@ module wifisdr_ip_top (
     input  wire        m_axis_tready,      // Transfer ready (backpressure from DMA)
     output wire        m_axis_tlast,       // Packet boundary (16,384 samples)
 
-    // Dedicated Hardware Reset Line to ESP32-S3 EN / CHIP_PU pin
-    output wire        esp_rst_n
+    // Dedicated Hardware Reset & Boot Strapping Lines to ESP32-S3
+    output wire        esp_rst_n,
+    output wire        esp_boot_n
 );
 
     // Control wires from AXI-Lite register block
     wire       cfg_test_mode_en;
     wire [1:0] cfg_test_mode_sel;
     wire       cfg_esp_rst_n;
+    wire       cfg_esp_boot_n;
     wire [7:0] cfg_test_rate_div;
     wire       cfg_soft_rst;
     wire [7:0] cfg_lane0_data_late;
@@ -66,7 +68,8 @@ module wifisdr_ip_top (
     wire       ps_incdec;
     wire       ps_done;
 
-    assign esp_rst_n = cfg_esp_rst_n;
+    assign esp_rst_n  = cfg_esp_rst_n;
+    assign esp_boot_n = cfg_esp_boot_n;
 
     // Status wires from streaming pipeline
     wire        stat_pll_locked;
@@ -112,6 +115,7 @@ module wifisdr_ip_top (
         .cfg_test_mode_en    (cfg_test_mode_en),
         .cfg_test_mode_sel   (cfg_test_mode_sel),
         .cfg_esp_rst_n       (cfg_esp_rst_n),
+        .cfg_esp_boot_n      (cfg_esp_boot_n),
         .cfg_test_rate_div   (cfg_test_rate_div),
         .cfg_soft_rst        (cfg_soft_rst),
         .cfg_lane0_data_late (cfg_lane0_data_late),

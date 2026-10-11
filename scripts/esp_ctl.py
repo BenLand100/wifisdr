@@ -16,6 +16,8 @@ DEFAULT_PORT = "/dev/ttyACM0"
 DEFAULT_BAUD = 115200
 
 def get_serial(port, timeout=1.0):
+    if port.startswith("socket://") or port.startswith("rfc2217://"):
+        return serial.serial_for_url(port, timeout=timeout)
     if not os.path.exists(port):
         matches = sorted(glob.glob("/dev/ttyACM*"))
         if matches:

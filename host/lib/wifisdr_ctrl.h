@@ -112,6 +112,19 @@ int wifisdr_ctrl_esp_reset(wifisdr_ctrl_t *ctx, bool assert_reset);
  */
 int wifisdr_ctrl_esp_pulse_reset(wifisdr_ctrl_t *ctx, uint32_t pulse_ms);
 
+/**
+ * Control the physical boot strapping line (GPIO 0 / BOOT) on the ESP32-S3.
+ * assert_boot == true  -> Pulls pin LOW (bootloader strapping active)
+ * assert_boot == false -> Drives pin HIGH (normal run / released)
+ */
+int wifisdr_ctrl_esp_boot(wifisdr_ctrl_t *ctx, bool assert_boot);
+
+/**
+ * Enter ROM Serial Download Bootloader:
+ * Pulls GPIO 0 LOW, pulses EN LOW then HIGH, holds GPIO 0 LOW briefly, then releases GPIO 0.
+ */
+int wifisdr_ctrl_esp_enter_bootloader(wifisdr_ctrl_t *ctx);
+
 #ifdef __cplusplus
 }
 #endif

@@ -102,9 +102,12 @@ connect_bd_net [get_bd_ports lane0_data] [get_bd_pins wifisdr/lane0_data]
 create_bd_port -dir I -from 7 -to 0 lane1_data
 connect_bd_net [get_bd_ports lane1_data] [get_bd_pins wifisdr/lane1_data]
 
-# External Hardware Reset Line to ESP32-S3 EN / CHIP_PU pin
+# External Hardware Reset & Boot Strapping Lines to ESP32-S3 (EN & GPIO 0)
 create_bd_port -dir O esp_rst_n
 connect_bd_net [get_bd_ports esp_rst_n] [get_bd_pins wifisdr/esp_rst_n]
+
+create_bd_port -dir O esp_boot_n
+connect_bd_net [get_bd_ports esp_boot_n] [get_bd_pins wifisdr/esp_boot_n]
 
 # External UART0 EMIO lines to ESP32-S3 (GPIO 44 RX, GPIO 43 TX)
 create_bd_port -dir O uart0_tx

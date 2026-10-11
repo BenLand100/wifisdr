@@ -197,6 +197,49 @@ int wifisdr_ctrl_esp_pulse_reset(wifisdr_ctrl_t *ctx, uint32_t pulse_ms) {
     return 0;
 }
 
+int wifisdr_ctrl_esp_boot(wifisdr_ctrl_t *ctx, bool assert_boot) {
+    if (!ctx) return -1;
+    if (ctx->is_mock) {
+        if (assert_boot) {
+            ctx->mock_cr &= ~WIFISDR_CR_ESP_BOOT_N;
+        } else {
+            ctx->mock_cr |= WIFISDR_CR_ESP_BOOT_N;
+        }
+        return 0;
+    }
+
+    uint32_t cr = ctx->regs[WIFISDR_REG_CR / 4];
+    if (assert_boot) {
+        cr &= ~WIFISDR_CR_ESP_BOOT_N; /* Pull GPIO 0 low: bootloader mode */
+    } else {
+        cr |= WIFISDR_CR_ESP_BOOT_N;  /* Drive GPIO 0 high: normal run */
+    }
+    ctx->regs[WIFISDR_REG_CR / 4] = cr;
+    return 0;
+}
+
+int wifisdr_ctrl_esp_enter_bootloader(wifisdr_ctrl_t *ctx) {
+    if (!ctx) return -1;
+
+    /* 1. Pull GPIO 0 LOW */
+    wifisdr_ctrl_esp_boot(ctx, true);
+    usleep(20000); // 20 ms
+
+    /* 2. Pull EN LOW (assert reset) */
+    wifisdr_ctrl_esp_reset(ctx, true);
+    usleep(100000); // 100 ms
+
+    /* 3. Release EN HIGH (ESP32 boots with GPIO 0 LOW -> enters ROM bootloader) */
+    wifisdr_ctrl_esp_reset(ctx, false);
+    usleep(100000); // 100 ms
+
+    /* 4. Release GPIO 0 HIGH (normal default pin level) */
+    wifisdr_ctrl_esp_boot(ctx, false);
+    usleep(50000); // 50 ms
+
+    return 0;
+}
+
 int wifisdr_ctrl_phase_step(wifisdr_ctrl_t *ctx, bool inc) {
     if (!ctx) return -1;
     if (ctx->is_mock) return 0;

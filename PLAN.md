@@ -61,6 +61,9 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      ▼
   [Step 13.5] MicroZed EMIO UART0 ESP32 Control Link & On-Boot Streaming Daemon (Completed)
      │
+     ▼
+  [Step 13.6] Headless ESP32 Firmware Reprogramming via MicroZed & PL BOOT Strapping (Completed)
+     │
      ▼ (Stretch Goal)
   [Step 14] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation (Pending)
 ```
@@ -447,6 +450,36 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   - Bidirectional communication confirmed: `wifisdr-ctl --esp-ping` returns `PONG`, `wifisdr-ctl --esp-status` returns `streaming=1 lock=1 freq=...`.
   - `/etc/init.d/S90wifisdr start` executes successfully: wakes ESP32, starts 80 MSPS streaming, and launches `rtl_tcp_server` on port 1234.
   - Client connections tested: `./scripts/test_rtltcp.py`, `SoapySDRUtil --probe="driver=wifisdr"`, and `SoapySDRUtil --probe="driver=rtlsdr,rtl_tcp=192.168.1.215:1234"` connect, receive valid dongle handshake and live IQ stream, and disconnect cleanly with 0 errors.
+
+---
+
+### Step 13.6: Headless ESP32 Firmware Reprogramming via MicroZed & PL BOOT Strapping
+* **Status**: Completed
+* **Goal**: Enable fully headless, remote flashing and firmware updates for the ESP32-S3 directly via the MicroZed carrier board and network link, eliminating the need for any USB cable connected to the ESP32.
+* **Key Tasks**:
+  - Route ESP32-S3 `GPIO 0` (BOOT strapping pin) to MicroZed PL Pin `V13` (MBCC-BK0 Header `J5.19`, labeled `L3N_T0_34`, adjacent to `U13`/`L3P_T0_34`).
+  - Add `esp_boot_n` output port in PL HDL (`fpga/hdl/wifisdr_ctrl_axi.v` bit 5 of register `0x00`, `fpga/hdl/wifisdr_ip_top.v`, `fpga/tcl/create_bd.tcl`, and `fpga/constraints/microzed_wifisdr.xdc`).
+  - Implement bootloader control in host library and CLI (`wifisdr_ctrl_esp_enter_bootloader`, `wifisdr-ctl --esp-bootloader`, `--esp-boot-hold`, `--esp-boot-release`).
+  - Create lightweight TCP UART bridge daemon (`host/server/esp32_uart_bridge.c`) on MicroZed forwarding `/dev/ttyPS1` over port 5000.
+  - Update `esp32/flash.sh` / `scripts/esp_flash.sh` and `scripts/esp_ctl.py` with automatic remote mode (`--remote` or fallback to `socket://192.168.1.215:5000`).
+* **Artifacts**:
+  - [`fpga/hdl/wifisdr_ctrl_axi.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ctrl_axi.v)
+  - [`fpga/hdl/wifisdr_ip_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ip_top.v)
+  - [`fpga/constraints/microzed_wifisdr.xdc`](file:///home/benland100/Desktop/wifisdr/fpga/constraints/microzed_wifisdr.xdc)
+  - [`fpga/tcl/create_bd.tcl`](file:///home/benland100/Desktop/wifisdr/fpga/tcl/create_bd.tcl)
+  - [`host/lib/wifisdr_hw.h`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_hw.h)
+  - [`host/lib/wifisdr_ctrl.h`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_ctrl.h)
+  - [`host/lib/wifisdr_ctrl.c`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_ctrl.c)
+  - [`host/cli/wifisdr_ctl.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_ctl.c)
+  - [`host/server/esp32_uart_bridge.c`](file:///home/benland100/Desktop/wifisdr/host/server/esp32_uart_bridge.c)
+  - [`esp32/flash.sh`](file:///home/benland100/Desktop/wifisdr/esp32/flash.sh)
+  - [`scripts/esp_ctl.py`](file:///home/benland100/Desktop/wifisdr/scripts/esp_ctl.py)
+  - [`docs/ESP32_FLASHING_GUIDE.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32_FLASHING_GUIDE.md)
+* **Verification**:
+  - MicroZed bitstream built with `V13` constraint; bootloader sequencing tested with `wifisdr-ctl --esp-bootloader`.
+  - ROM bootloader detection confirmed over TCP socket: ESP32-S3 MAC `d4:05:92:7b:6f:44` detected by `esptool.py`.
+  - Flashing completed end-to-end via `./esp32/flash.sh --remote 115200`: bootloader, partition table, and dual-core app image written and verified in 12.7s.
+  - Automatic post-flash reset succeeded: ESP32 rebooted, resumed 80 MSPS streaming, and `rtl_tcp_server` restarted on port 1234.
 
 ---
 

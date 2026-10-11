@@ -68,6 +68,7 @@ extern "C" {
 #define WIFISDR_CR_TEST_MODE_SHIFT  1U
 #define WIFISDR_CR_TEST_MODE_MASK   (0x3U << WIFISDR_CR_TEST_MODE_SHIFT)
 #define WIFISDR_CR_ESP_RST_N        (1U << 4)   /* 1 = Release Reset (running), 0 = Assert Reset (held down) */
+#define WIFISDR_CR_ESP_BOOT_N       (1U << 5)   /* 1 = Normal Run, 0 = ROM Bootloader / Download Mode */
 #define WIFISDR_CR_RATE_DIV_SHIFT   8U
 #define WIFISDR_CR_RATE_DIV_MASK    (0xFFU << WIFISDR_CR_RATE_DIV_SHIFT)
 #define WIFISDR_CR_SOFT_RESET       (1U << 31)
