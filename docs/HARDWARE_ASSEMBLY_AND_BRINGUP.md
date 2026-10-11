@@ -52,9 +52,10 @@ Connect the ESP32-S3 development board to the MicroZed MBCC-BK0 breakout card on
 | **Lane 1, Bit 5** | GPIO 12 | J5.17 | `V16` | `IO_L7P_T1_34` |
 | **Lane 1, Bit 6** | GPIO 13 | J5.18 | `W16` | `IO_L7N_T1_34` |
 | **Lane 1, Bit 7** | GPIO 14 | J5.19 | `R16` | `IO_L4P_T0_34` |
-| **UART TX (MZ -> ESP)**| GPIO 44 (RX) | J5.21 | **`U14`** | `IO_L2P_T0_34` |
-| **UART RX (ESP -> MZ)**| GPIO 43 (TX) | J5.22 | **`U15`** | `IO_L2N_T0_34` |
-| **ESP Reset (`CHIP_PU`)**| **EN / RST** | J5.20 | **`U13`** | `IO_L3P_T0_DQS_34` (PL Hardware Reset Control) |
+| **UART TX (MZ -> ESP)**| GPIO 44 (RX) | J5.21 | **`U14`** | `IO_L11P_T1_SRCC_34` (`L11P_T1_34`) |
+| **UART RX (ESP -> MZ)**| GPIO 43 (TX) | J5.22 | **`U15`** | `IO_L11N_T1_SRCC_34` (`L11N_T1_34`) |
+| **ESP Reset (`CHIP_PU`)**| **EN / RST** | J5.20 | **`U13`** | `IO_L3P_T0_DQS_34` (`L3P_T0_34`) (PL Hardware Reset Control) |
+| **ESP Boot (`BOOT`)**   | **GPIO 0**   | J5.19 | **`V13`** | `IO_L3N_T0_DQS_34` (`L3N_T0_34`) (ROM Bootloader Strapping) |
 | **Common Ground** | **GND** | **J5.1 or J5.2** | **GND** | Digital Ground Reference |
 
 > [!IMPORTANT]

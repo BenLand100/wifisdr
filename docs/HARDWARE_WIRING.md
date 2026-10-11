@@ -43,7 +43,8 @@ Header **`J5`** on the MBCC-BK0 carries signals from **Bank 34** (mezzanine conn
 | **LANE1[7]** | GPIO 14 | **W15** | IO_L10N_T1_34 | J5 | Core 1 Data Bit 7 |
 | **UART_TX**  | GPIO 44 (RX) | **U14** | IO_L11P_T1_34 | J5 | Control Serial Out (MicroZed -> ESP32) |
 | **UART_RX**  | GPIO 43 (TX) | **U15** | IO_L11N_T1_SRCC_34 | J5 | Control Serial In (ESP32 -> MicroZed) |
-| **ESP_RST_N**| EN / CHIP_PU | **U13** | IO_L3P_T0_DQS_34 | J5 | Active-Low Hardware Reset Out (Zynq PL -> ESP32) |
+| **ESP_RST_N**| EN / CHIP_PU | **U13** | IO_L3P_T0_DQS_34 (`L3P_T0_34`) | J5 | Active-Low Hardware Reset Out (Zynq PL -> ESP32) |
+| **ESP_BOOT_N**| GPIO 0 (BOOT)| **V13** | IO_L3N_T0_DQS_34 (`L3N_T0_34`) | J5 | Active-Low Bootloader Strapping (Zynq PL -> ESP32) |
 | **GND** | GND (Thermal / Pins) | GND | Ground Return | J5 Ground Pins | Ground Return (x4 wires) |
 | **3V3 / 5V** | 3V3 / 5V In | 3V3 / 5V Rail | Power Supply | Carrier Power | Clean decoupled rail |
 
