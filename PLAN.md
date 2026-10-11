@@ -58,6 +58,9 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      ▼
   [Step 13] Hardware RF Synthesizer Tuning (FREQ) & Analog Front-End Gain (GAIN) (Completed)
      │
+     ▼
+  [Step 13.5] MicroZed EMIO UART0 ESP32 Control Link & On-Boot Streaming Daemon (Completed)
+     │
      ▼ (Stretch Goal)
   [Step 14] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation (Pending)
 ```
@@ -398,6 +401,52 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
     - 2700 MHz (Normal mode): cap 36 (window 31..41, len 11)
   - Analog gain changes verified via `GAIN 48` updating hardware AGC and PBUS stages (`rf_gain=0x100`, `bb_gain=0x18E`).
   - Live on-the-fly retuning verified during active streaming: tuned between 2440 MHz, 2412 MHz, and 2000 MHz without interrupting DMA streaming (261–286 MB/s, 68–75 MSPS, 0 framing errors).
+
+---
+
+### Step 13.5: MicroZed EMIO UART0 ESP32 Control Link & On-Boot Streaming Daemon
+* **Status**: Completed
+* **Goal**: Decouple the host PC from physical ESP32 serial connections by establishing direct hardware UART control from the MicroZed Zynq Processing System to the ESP32-S3 over EMIO lines, and configure the MicroZed Linux OS to automatically wake/initialize the ESP32 into continuous 80 MSPS streaming and start the `rtl_tcp_server` daemon on boot.
+* **Key Tasks**:
+  - EMIO Hardware Routing (`fpga/tcl/create_bd.tcl`, `fpga/constraints/microzed_wifisdr.xdc`):
+    - Enable Zynq PS `UART0` peripheral and route through EMIO to PL pins.
+    - Connect `uart0_tx` to PL pin `U14` (MBCC-BK0 Header J5.21 $\rightarrow$ ESP32 GPIO 44 RX).
+    - Connect `uart0_rx` to PL pin `U15` (MBCC-BK0 Header J5.22 $\leftarrow$ ESP32 GPIO 43 TX).
+  - Linux Device Tree & Driver Configuration (`os/devicetree/system-user.dtsi`, `os/devicetree/zynq-microzed-wifisdr.dts`):
+    - Enable `&uart0` at 115200 baud, enumerating on Linux as `/dev/ttyPS1`.
+  - MicroZed CLI Hardware Tooling (`host/cli/wifisdr_ctl.c`):
+    - Added commands communicating over `/dev/ttyPS1`: `--esp-ping`, `--esp-status`, `--esp-start`, `--esp-stop`, `--esp-freq <Hz>`, `--esp-gain <0..63>`, `--esp-cmd <cmd>`.
+  - Network Streaming Daemon Integration (`host/server/rtl_tcp_server.c`):
+    - Opened `/dev/ttyPS1` for bidirectional command translation (`FREQ <hz>`, `GAIN <g>`).
+    - Dedicated background thread (`esp32_uart_reader`) logging ESP32 responses to `/var/log/rtl_tcp.log`.
+    - Preserved continuous streaming across client reconnects so SoapySDR probes, SDR++, and GQRX do not cause link renegotiation or DMA stalls.
+    - Set immediate line buffering on stdout/stderr for robust daemon logging.
+  - On-Boot System Service (`os/scripts/init_wifisdr.sh` -> `/etc/init.d/S90wifisdr`):
+    - Sets CPU governor to `performance`.
+    - Configures UIO device permissions and networking.
+    - Pings ESP32 over `/dev/ttyPS1`, automatically pulsing hardware reset (`U13` $\rightarrow$ ESP32 `EN`) if unresponsive.
+    - Issues `START` to transition ESP32 into continuous 80 MSPS streaming.
+    - Launches `rtl_tcp_server` background daemon on `0.0.0.0:1234` managed via PID file `/var/run/rtl_tcp_server.pid`.
+  - SoapySDR Driver Integration (`host/soapy/`):
+    - Native `SoapyWiFiSDR` driver (`driver=wifisdr`) and RTL-SDR plugin (`driver=rtlsdr,rtl_tcp=192.168.1.215:1234`) tested and verified against the live board.
+* **Artifacts**:
+  - [`fpga/constraints/microzed_wifisdr.xdc`](file:///home/benland100/Desktop/wifisdr/fpga/constraints/microzed_wifisdr.xdc)
+  - [`fpga/tcl/create_bd.tcl`](file:///home/benland100/Desktop/wifisdr/fpga/tcl/create_bd.tcl)
+  - [`os/devicetree/system-user.dtsi`](file:///home/benland100/Desktop/wifisdr/os/devicetree/system-user.dtsi)
+  - [`os/devicetree/zynq-microzed-wifisdr.dts`](file:///home/benland100/Desktop/wifisdr/os/devicetree/zynq-microzed-wifisdr.dts)
+  - [`host/cli/wifisdr_ctl.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_ctl.c)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`host/soapy/SoapyWiFiSDR.cpp`](file:///home/benland100/Desktop/wifisdr/host/soapy/SoapyWiFiSDR.cpp)
+  - [`os/scripts/init_wifisdr.sh`](file:///home/benland100/Desktop/wifisdr/os/scripts/init_wifisdr.sh)
+  - [`scripts/test_rtltcp.py`](file:///home/benland100/Desktop/wifisdr/scripts/test_rtltcp.py)
+  - [`docs/LINUX_HOST_AND_STREAMING.md`](file:///home/benland100/Desktop/wifisdr/docs/LINUX_HOST_AND_STREAMING.md)
+  - [`docs/ESP32S3_RADIO_SDR.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32S3_RADIO_SDR.md)
+* **Verification**:
+  - Bitstream with UART0 EMIO routed to U14/U15 loaded into Zynq PL.
+  - Linux `/dev/ttyPS1` established at 115200 8N1.
+  - Bidirectional communication confirmed: `wifisdr-ctl --esp-ping` returns `PONG`, `wifisdr-ctl --esp-status` returns `streaming=1 lock=1 freq=...`.
+  - `/etc/init.d/S90wifisdr start` executes successfully: wakes ESP32, starts 80 MSPS streaming, and launches `rtl_tcp_server` on port 1234.
+  - Client connections tested: `./scripts/test_rtltcp.py`, `SoapySDRUtil --probe="driver=wifisdr"`, and `SoapySDRUtil --probe="driver=rtlsdr,rtl_tcp=192.168.1.215:1234"` connect, receive valid dongle handshake and live IQ stream, and disconnect cleanly with 0 errors.
 
 ---
 

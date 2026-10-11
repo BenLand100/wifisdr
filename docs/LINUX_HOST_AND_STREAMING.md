@@ -58,21 +58,33 @@ The Xilinx AXI DMA IP (`0x40400000`) is configured for **Scatter-Gather S2MM cyc
 
 ---
 
-## 3. Remote Access, Networking & System Initialization
+## 3. Remote Access, Networking & System Initialization (On-Boot)
 
-The system startup script ([`os/scripts/init_wifisdr.sh`](../os/scripts/init_wifisdr.sh)) automates runtime environment configuration:
+The system startup script ([`os/scripts/init_wifisdr.sh`](../os/scripts/init_wifisdr.sh)), deployed as SysV service `/etc/init.d/S90wifisdr`, automates complete target hardware initialization and daemon management on boot:
 
 1. **CPU Frequency Governor**:
    - Forces `performance` governor on both Cortex-A9 cores (`/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`).
    - Prevents dynamic voltage/frequency scaling latency hiccups during high-bandwidth burst transfers.
-2. **Network Auto-Configuration**:
-   - Probes `eth0` with `udhcpc` for DHCP lease.
+2. **UIO & Hardware Permissions**:
+   - Loads the `uio_pdrv_genirq` driver and sets read/write permissions on `/dev/uio*` and `/dev/mem` for zero-copy DMA access.
+3. **Network Auto-Configuration & SSH**:
+   - Probes `eth0` with `udhcpc` for DHCP lease (MicroZed fixed MAC `00:0a:35:a0:f2:b8`, acquiring IP e.g. `192.168.1.215`).
    - Falls back automatically to static IP `192.168.1.100` (`255.255.255.0`) if no DHCP server answers.
-3. **SSH Access**:
-   - Launches Dropbear SSH server on TCP port 22 (`dropbear -B -R`).
-   - Root login is enabled by default for terminal debugging and running CLI tools remotely.
-4. **Hardware Permissions**:
-   - Sets read/write permissions on `/dev/uio*` and `/dev/mem` for unprivileged user execution.
+   - Ensures Dropbear SSH server is active on TCP port 22 (`dropbear -B -R`).
+4. **ESP32-S3 Hardware Link Initialization (`/dev/ttyPS1`)**:
+   - Pings ESP32 over `/dev/ttyPS1` via `wifisdr-ctl --esp-ping`.
+   - If unresponsive, automatically pulses the active-low hardware reset line (`wifisdr-ctl --esp-reset` driving PL pin `U13` $\rightarrow$ ESP32 `EN`), allowing 1.2 seconds for PHY calibration.
+   - Commands ESP32 into continuous 80 MSPS streaming via `wifisdr-ctl --esp-start`.
+   - Verifies streaming status (`wifisdr-ctl --esp-status`) and MMCM PLL lock (`wifisdr-ctl --status`).
+5. **Background `rtl_tcp_server` Daemon Startup**:
+   - Launches `/usr/bin/rtl_tcp_server -a 0.0.0.0 -p 1234 -u /dev/ttyPS1` via `start-stop-daemon`.
+   - Tracks daemon PID in `/var/run/rtl_tcp_server.pid` and logs operational events to `/var/log/rtl_tcp.log`.
+   - Leaves port `1234` open and listening on all interfaces immediately upon boot for SoapySDR, SDR++, and GQRX clients.
+6. **Service Management**:
+   - `/etc/init.d/S90wifisdr start`: initializes hardware, puts ESP32 in streaming mode, starts daemon.
+   - `/etc/init.d/S90wifisdr stop`: terminates daemon and sends `STOP` to ESP32.
+   - `/etc/init.d/S90wifisdr status`: displays daemon PID, IP address, ESP32 status, and PL diagnostics.
+   - `/etc/init.d/S90wifisdr restart`: cleanly bounces all services.
 
 ---
 
@@ -110,6 +122,27 @@ All host utilities are compiled into [`host/bin/`](../host/bin/):
 
   # Release ESP32 hardware reset (button released)
   wifisdr-ctl --esp-release
+
+  # Send PING to ESP32 over /dev/ttyPS1 and verify PONG
+  wifisdr-ctl --esp-ping
+
+  # Query ESP32 radio status (streaming state, carrier frequency, lock, cap, gain)
+  wifisdr-ctl --esp-status
+
+  # Command ESP32 to enter continuous 80 MSPS streaming
+  wifisdr-ctl --esp-start
+
+  # Command ESP32 to stop streaming
+  wifisdr-ctl --esp-stop
+
+  # Tune ESP32 RF center frequency (e.g. 2.412 GHz)
+  wifisdr-ctl --esp-freq 2412000000
+
+  # Set ESP32 analog gain code (0..63)
+  wifisdr-ctl --esp-gain 48
+
+  # Send arbitrary ASCII command to ESP32 UART
+  wifisdr-ctl --esp-cmd "STATUS"
   ```
 
 ### 2. `wifisdr-capture` (High-Speed DMA Stream Capture & Validator)
@@ -147,19 +180,49 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
     - 4 bytes: `"RTL0"` magic identifier.
     - 4 bytes: Tuner Type (`RTLSDR_TUNER_R820T = 5`).
     - 4 bytes: Supported gain step count (`29`).
-* **Serial Control Bus & Standby Lifecycle**:
-  - The ESP32-S3 powers up in a quiet **STANDBY** (off) state with RF front-end unpowered to save power and prevent bus contention during FPGA boot.
-  - Upon SDR client connection, `rtl_tcp_server` sends `START\n` over UART (`/dev/ttyPS1` or USB serial), commanding the ESP32 to power on the 2.4 GHz radio, turn on the 20 MHz clock on GPIO 41, and start streaming.
-  - Upon client disconnect or daemon termination, `rtl_tcp_server` sends `STOP\n`, safely returning the ESP32 to low-power standby.
+* **Serial Control Bus & Continuous Streaming Lifecycle**:
+  - Automatically started on boot via `/etc/init.d/S90wifisdr` with `--uart /dev/ttyPS1`.
+  - When clients connect, `rtl_tcp_server` issues `START` to guarantee active streaming and begins streaming IQ from `dma_ring`.
+  - Client disconnects do not terminate the ESP32 radio or stall the PL pipeline; streaming continues smoothly, allowing seamless reconnects from SDR++, GQRX, and SoapySDR probes.
+  - Dedicated background thread (`esp32_uart_reader`) reads ESP32 responses and logs them directly to `/var/log/rtl_tcp.log`.
 * **Command Translation**:
   - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller.
   - `0x02` (Set Sample Rate): Adjusts PL rate divider and decimation settings.
-  - `0x04` (Set Tuner Gain): Formats UART command `GAIN <tenth_db>` to the ESP32 radio controller.
+  - `0x04` (Set Tuner Gain): Maps client gain values to ESP32 gain codes `0..63` and sends `GAIN <g>`.
 * **Dual Output Modes**:
   - **Standard RTL-SDR Mode (8-bit Unsigned IQ)**:
     - Converts 16-bit signed IQ samples to unsigned 8-bit bytes: `u8 = (s16 >> 8) + 128`.
     - 100% plug-and-play compatible with SDR++, GQRX, SDR#, WebSDR, and GNU Radio (`gr-osmosdr`).
   - **Native 16-bit Signed Mode (`--raw16`)**:
     - Emits raw 16-bit signed IQ words directly for custom high-dynamic-range processing.
-* **Resilient Non-Blocking Streaming**:
-  - Client disconnects or network hiccups do not stall or hang the PL DMA ring buffer.
+
+---
+
+## 6. SoapySDR Architecture & Remote Client Operation
+
+WiFiSDR supports two pathways for remote host connectivity over Ethernet:
+
+### 1. Native `SoapyWiFiSDR` Driver (`host/soapy/`)
+* **Driver Key**: `driver=wifisdr`
+* **Features**: Exposes full 16-bit dynamic range, hardware gain stages (LNA/VGA), and direct control.
+* **Probing**:
+  ```bash
+  # Probe default MicroZed target (192.168.1.215:1234)
+  SoapySDRUtil --probe="driver=wifisdr"
+
+  # Probe explicit host IP
+  SoapySDRUtil --probe="driver=wifisdr,host=192.168.1.215"
+  ```
+
+### 2. Standard `SoapyRTLSDR` Plugin
+* **Driver Key**: `driver=rtlsdr`
+* **Features**: Connects to the standard RTL-TCP network protocol server exposed by MicroZed.
+* **Probing**:
+  ```bash
+  SoapySDRUtil --probe="driver=rtlsdr,rtl_tcp=192.168.1.215:1234"
+  ```
+
+### 3. Client SDR Software Configuration
+* **SDR++**: Select Source `RTL-SDR (Network)`, set Host to `192.168.1.215`, Port `1234`. Or select Source `SoapySDR` with driver `wifisdr`.
+* **GQRX**: Device String: `rtl_tcp=192.168.1.215:1234`.
+* **GNU Radio**: Use `RTL-SDR Source` block with device argument `rtl_tcp=192.168.1.215:1234`.

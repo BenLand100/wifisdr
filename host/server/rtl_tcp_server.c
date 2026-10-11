@@ -260,7 +260,6 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     pthread_join(cmd_th, NULL);
     close(client_fd);
     printf("[rtl_tcp] Client disconnected.\n");
-    send_esp32_cmd(ctx, "STOP");
 }
 
 static void print_usage(const char *prog) {
@@ -275,6 +274,8 @@ static void print_usage(const char *prog) {
 }
 
 int main(int argc, char *argv[]) {
+    setlinebuf(stdout);
+    setlinebuf(stderr);
     signal(SIGINT, sig_handler);
     signal(SIGTERM, sig_handler);
     signal(SIGPIPE, SIG_IGN);

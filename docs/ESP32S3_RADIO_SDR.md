@@ -230,5 +230,10 @@ Rather than controlling the ESP32 front-end from host serial connections (which 
 * **Network RTL-TCP Daemon Integration**:
   * `rtl_tcp_server` opens `/dev/ttyPS1` on MicroZed, translating incoming client tuning requests (`0x01` frequency tune, `0x04` gain adjustment, connection lifecycle `START`/`STOP`) straight to the ESP32 over `/dev/ttyPS1`.
   * Remote SDR software (e.g. SDR++, GQRX) connects solely over Ethernet TCP (`192.168.1.215:1234`), requiring zero serial connections on the host machine.
+* **On-Boot Automated Initialization**:
+  * Managed by `/etc/init.d/S90wifisdr` on the MicroZed rootfs.
+  * Checks ESP32 responsiveness with `wifisdr-ctl --esp-ping`, pulsing hardware reset line `U13` if unresponsive.
+  * Initializes the ESP32 into continuous 80 MSPS streaming (`wifisdr-ctl --esp-start`) prior to launching `rtl_tcp_server`.
+  * The ESP32 remains in its streaming state continuously, so client disconnects and reconnects from SoapySDR, SDR++, or GQRX do not cause link restarts or PLL disruptions.
 
 

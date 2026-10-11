@@ -24,7 +24,7 @@ typedef struct __attribute__((packed)) {
 } rtl_tcp_cmd_packet_t;
 
 SoapyWiFiSDR::SoapyWiFiSDR(const SoapySDR::Kwargs &args) :
-    _host("192.168.1.217"),
+    _host("192.168.1.215"),
     _port(1234),
     _data_sock(-1),
     _format(SOAPY_SDR_CF32),
@@ -36,6 +36,8 @@ SoapyWiFiSDR::SoapyWiFiSDR(const SoapySDR::Kwargs &args) :
     _rx_buffer_offset(0),
     _rx_buffer_valid(0)
 {
+    const char *env_ip = getenv("WIFISDR_IP");
+    if (env_ip) _host = env_ip;
     if (args.count("host") != 0) _host = args.at("host");
     if (args.count("addr") != 0) _host = args.at("addr");
     if (args.count("port") != 0) _port = std::stoi(args.at("port"));
@@ -402,7 +404,8 @@ static std::vector<SoapySDR::Kwargs> findWiFiSDR(const SoapySDR::Kwargs &args)
 {
     std::vector<SoapySDR::Kwargs> results;
 
-    std::string host = "192.168.1.217";
+    const char *env_ip = getenv("WIFISDR_IP");
+    std::string host = env_ip ? env_ip : "192.168.1.215";
     std::string port = "1234";
     if (args.count("host") != 0) host = args.at("host");
     if (args.count("addr") != 0) host = args.at("addr");
