@@ -399,5 +399,19 @@ An automated sweep tool steps the MMCM phase across 280 steps, queries link erro
     * CRC / Integrity Violations: **0**
   * **Control Headroom**: Core 0 services USB CDC / UART commands (`PING`, `STATUS`, `RAW`) concurrently during the 20 µs idle window with zero streaming interruption.
 
+---
+
+## 10. FIFO Dropping Recovery & AXI DMA Backpressure Invariants
+
+### Backpressure Interaction Between `wifisdr_axis_out` and AXI DMA
+1. **FIFO Dropping Mechanism**:
+   * If the host falls behind or pauses DMA descriptor updates, the AXI DMA engine deasserts `s_axis_s2mm_tready`.
+   * In `wifisdr_axis_out.v`, when backpressure fills the internal output register, the module enters `dropping` state, discarding remaining beats of the current frame and asserting `pend_last`.
+   * Once `tready` returns, a terminating `tlast` beat is emitted to cleanly close the in-flight DMA packet.
+2. **DMA Stall & Overrun Recovery Protocol**:
+   * If AXI DMA completely runs out of descriptors, the DMA channel halts in an idle/halted state with `s_axis_s2mm_tready = 0`.
+   * Under this condition, resetting the host DMA engine via software (`dma_ring_reset()`) is necessary but not sufficient: the FPGA datapath register may remain stalled in `pend_last`.
+   * **Mandatory Recovery Invariant**: Software must always pulse `wifisdr_ctrl_reset()` (`REG_CR[31]` asserting `pipe_rst`) whenever restarting or resetting the DMA ring. This flushes the CDC FIFO, clears the `dropping` and `pend_last` states in `wifisdr_axis_out.v`, and guarantees that the next packet received by the armed DMA descriptors begins cleanly with a valid header.
+
 
 

@@ -46,6 +46,11 @@ int dma_ring_init(dma_ring_t *ring, size_t num_descs, size_t buf_size);
 int dma_ring_start(dma_ring_t *ring);
 
 /**
+ * Reset and re-arm DMA ring descriptors after an overrun or stall.
+ */
+int dma_ring_reset(dma_ring_t *ring);
+
+/**
  * Acquire next completed DMA buffer from the ring.
  * Non-blocking if timeout_ms == 0, or waits up to timeout_ms.
  * Returns 0 on success, -EAGAIN on timeout/no data, or negative error code.

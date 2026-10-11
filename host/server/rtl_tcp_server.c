@@ -12,7 +12,9 @@
 #include <pthread.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <errno.h>
 
@@ -157,15 +159,15 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
 typedef struct {
     int client_fd;
     server_ctx_t *ctx;
+    volatile bool client_active;
 } client_worker_arg_t;
 
 static void *client_cmd_worker(void *arg) {
     client_worker_arg_t *carg = (client_worker_arg_t *)arg;
     int client_fd = carg->client_fd;
     server_ctx_t *ctx = carg->ctx;
-    free(carg);
 
-    while (g_running) {
+    while (g_running && carg->client_active) {
         rtl_tcp_cmd_t pkt;
         ssize_t n = recv(client_fd, &pkt, sizeof(pkt), 0);
         if (n <= 0) break;
@@ -174,13 +176,43 @@ static void *client_cmd_worker(void *arg) {
             handle_client_command(ctx, pkt.cmd, val);
         }
     }
+    carg->client_active = false;
     return NULL;
 }
 
-static void serve_client(server_ctx_t *ctx, int client_fd) {
-    printf("[rtl_tcp] Client connected! Sending handshake...\n");
+static bool send_all(int fd, const uint8_t *data, size_t len, volatile bool *active) {
+    size_t total = 0;
+    while (total < len && *active && g_running) {
+        ssize_t n = send(fd, data + total, len - total, MSG_NOSIGNAL);
+        if (n > 0) {
+            total += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = {.fd = fd, .events = POLLOUT};
+            int prc = poll(&pfd, 1, 20);
+            if (prc > 0 && (pfd.revents & POLLOUT)) continue;
+            /* Send buffer full: ensure even byte count to preserve I/Q alignment */
+            if ((total % 2) != 0 && total < len) {
+                send(fd, data + total, 1, MSG_NOSIGNAL);
+            }
+            return true;
+        }
+        return false;
+    }
+    return true;
+}
 
-    /* 1. Send RTL-SDR header */
+static void serve_client(server_ctx_t *ctx, int client_fd) {
+    printf("[rtl_tcp] Client connected! Configuring socket and handshake...\n");
+
+    /* 1. Configure socket options for high-throughput, low-latency streaming */
+    int nodelay = 1;
+    setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    int sndbuf = 2 * 1024 * 1024; // 2 MB TCP send buffer
+    setsockopt(client_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+
+    /* 2. Send RTL-SDR header */
     rtl_tcp_header_t hdr;
     memcpy(hdr.magic, "RTL0", 4);
     hdr.tuner_type = htonl(RTLSDR_TUNER_R820T);
@@ -197,24 +229,75 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     client_worker_arg_t *carg = (client_worker_arg_t *)malloc(sizeof(client_worker_arg_t));
     carg->client_fd = client_fd;
     carg->ctx = ctx;
+    carg->client_active = true;
     pthread_create(&cmd_th, NULL, client_cmd_worker, carg);
 
+    /* Reset PL output FIFO and start DMA on demand */
+    wifisdr_ctrl_reset(&ctx->ctrl);
+    if (dma_ring_start(&ctx->ring) != 0) {
+        fprintf(stderr, "Error: Failed to start DMA engine for client.\n");
+        carg->client_active = false;
+        pthread_cancel(cmd_th);
+        pthread_join(cmd_th, NULL);
+        free(carg);
+        close(client_fd);
+        return;
+    }
+
     /* Allocate translation buffer for 8-bit unsigned IQ */
-    size_t max_samples = WIFISDR_PACKET_SIZE / 2;
+    size_t max_samples = WIFISDR_PACKET_SIZE;
     uint8_t *u8_buf = (uint8_t *)malloc(max_samples);
 
     printf("[rtl_tcp] Streaming IQ samples to client...\n");
     send_esp32_cmd(ctx, "START");
 
-    while (g_running) {
+    struct timespec ts_init;
+    clock_gettime(CLOCK_MONOTONIC, &ts_init);
+    uint64_t t_last_diag = (uint64_t)ts_init.tv_sec * 1000ULL + (uint64_t)ts_init.tv_nsec / 1000000ULL;
+    uint64_t pkts_in = 0;
+    uint64_t pkts_sent = 0;
+    uint64_t bytes_sent = 0;
+    uint64_t dma_timeouts = 0;
+    int consecutive_timeouts = 0;
+
+    while (g_running && carg->client_active) {
         const uint8_t *buf = NULL;
         size_t len = 0;
 
-        int rc = dma_ring_acquire(&ctx->ring, &buf, &len, 50);
+        int rc = dma_ring_acquire(&ctx->ring, &buf, &len, 20);
+        if (!carg->client_active) break;
         if (rc == -ETIMEDOUT || rc == -EAGAIN) {
+            dma_timeouts++;
+            consecutive_timeouts++;
+            if (consecutive_timeouts >= 3) {
+                /* Hardware FIFO / DMA stalled; reset both cleanly to resume streaming */
+                wifisdr_ctrl_reset(&ctx->ctrl);
+                dma_ring_reset(&ctx->ring);
+                consecutive_timeouts = 0;
+            }
             continue;
         } else if (rc != 0) {
             break;
+        }
+
+        consecutive_timeouts = 0;
+        pkts_in++;
+
+        struct timespec ts_now;
+        clock_gettime(CLOCK_MONOTONIC, &ts_now);
+        uint64_t now_ms = (uint64_t)ts_now.tv_sec * 1000ULL + (uint64_t)ts_now.tv_nsec / 1000000ULL;
+        if (now_ms - t_last_diag >= 1000) {
+            uint64_t elapsed_ms = now_ms - t_last_diag;
+            double mb_sec = (double)bytes_sent / (elapsed_ms * 1024.0 * 1024.0 / 1000.0);
+            double in_msps = ((double)pkts_in * 16384.0) / (elapsed_ms * 1000.0);
+            printf("[rtl_tcp stats] In: %llu pkts (%.2f MSPS), Out: %llu pkts (%.2f MB/s), Timeouts: %llu, Overruns: %llu\n",
+                   (unsigned long long)pkts_in, in_msps, (unsigned long long)pkts_sent, mb_sec,
+                   (unsigned long long)dma_timeouts, (unsigned long long)ctx->ring.overruns);
+            pkts_in = 0;
+            pkts_sent = 0;
+            bytes_sent = 0;
+            dma_timeouts = 0;
+            t_last_diag = now_ms;
         }
 
         const uint8_t *payload_ptr = buf;
@@ -231,35 +314,70 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
         if (payload_bytes > 0) {
             if (ctx->raw16) {
                 /* Stream raw 16-bit IQ */
-                ssize_t sent = send(client_fd, payload_ptr, payload_bytes, MSG_NOSIGNAL);
-                if (sent < 0 && (errno == EPIPE || errno == ECONNRESET)) {
+                if (!send_all(client_fd, payload_ptr, payload_bytes, &carg->client_active)) {
                     dma_ring_release(&ctx->ring);
                     break;
                 }
             } else {
-                /* Convert 16-bit signed IQ to 8-bit unsigned IQ */
+                /* Target sample rate decimation and conversion to 8-bit unsigned IQ */
+                uint32_t target_rate = ctx->current_rate_hz;
+                if (target_rate == 0) target_rate = 8000000;
+                int decim = (int)(7820000ULL / target_rate);
+                if (decim < 1) decim = 1;
+
                 const int16_t *s16 = (const int16_t *)payload_ptr;
-                size_t num_s = payload_bytes / 2;
-                if (num_s > max_samples) num_s = max_samples;
-                for (size_t s = 0; s < num_s; s++) {
-                    u8_buf[s] = (uint8_t)(((s16[s] >> 2) + 128) & 0xFF);
+                size_t in_pairs = payload_bytes / 4;
+                size_t out_samples = 0;
+
+                if (decim == 1) {
+                    size_t num_s = in_pairs * 2;
+                    if (num_s > max_samples) num_s = max_samples;
+                    for (size_t s = 0; s < num_s; s++) {
+                        int v = (s16[s] >> 2) + 128;
+                        if (v < 0) v = 0; else if (v > 255) v = 255;
+                        u8_buf[s] = (uint8_t)v;
+                    }
+                    out_samples = num_s;
+                } else {
+                    for (size_t i = 0; i + (size_t)decim <= in_pairs && out_samples + 1 < max_samples; i += (size_t)decim) {
+                        int32_t sum_i = 0, sum_q = 0;
+                        for (int k = 0; k < decim; k++) {
+                            sum_i += s16[2 * (i + k) + 0];
+                            sum_q += s16[2 * (i + k) + 1];
+                        }
+                        int v_i = ((sum_i / decim) >> 2) + 128;
+                        int v_q = ((sum_q / decim) >> 2) + 128;
+                        if (v_i < 0) v_i = 0; else if (v_i > 255) v_i = 255;
+                        if (v_q < 0) v_q = 0; else if (v_q > 255) v_q = 255;
+                        u8_buf[out_samples++] = (uint8_t)v_i;
+                        u8_buf[out_samples++] = (uint8_t)v_q;
+                    }
                 }
-                ssize_t sent = send(client_fd, u8_buf, num_s, MSG_NOSIGNAL);
-                if (sent < 0 && (errno == EPIPE || errno == ECONNRESET)) {
+
+                if (!send_all(client_fd, u8_buf, out_samples, &carg->client_active)) {
                     dma_ring_release(&ctx->ring);
                     break;
                 }
+                pkts_sent++;
+                bytes_sent += out_samples;
             }
         }
 
         dma_ring_release(&ctx->ring);
     }
 
-    free(u8_buf);
+    carg->client_active = false;
     pthread_cancel(cmd_th);
     pthread_join(cmd_th, NULL);
+    free(carg);
+    free(u8_buf);
     close(client_fd);
-    printf("[rtl_tcp] Client disconnected.\n");
+
+    /* Stop streaming and DMA on client disconnect */
+    send_esp32_cmd(ctx, "STOP");
+    dma_ring_stop(&ctx->ring);
+    wifisdr_ctrl_reset(&ctx->ctrl);
+    printf("[rtl_tcp] Client disconnected. Radio streaming stopped.\n");
 }
 
 static void print_usage(const char *prog) {
@@ -335,13 +453,6 @@ int main(int argc, char *argv[]) {
 
     if (dma_ring_init(&ctx.ring, 512, WIFISDR_PACKET_SIZE) != 0) {
         fprintf(stderr, "Error: Failed to init DMA ring buffer.\n");
-        wifisdr_ctrl_close(&ctx.ctrl);
-        return 1;
-    }
-
-    if (dma_ring_start(&ctx.ring) != 0) {
-        fprintf(stderr, "Error: Failed to start DMA engine.\n");
-        dma_ring_close(&ctx.ring);
         wifisdr_ctrl_close(&ctx.ctrl);
         return 1;
     }

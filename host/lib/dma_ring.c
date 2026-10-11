@@ -76,33 +76,58 @@ int dma_ring_init(dma_ring_t *ring, size_t num_descs, size_t buf_size) {
     return 0;
 }
 
+int dma_ring_reset(dma_ring_t *ring) {
+    if (!ring) return -EINVAL;
+    if (ring->is_mock) return 0;
+
+    /* 1. Reset S2MM channel */
+    ring->dma_regs[AXI_DMA_S2MM_DMACR / 4] = AXI_DMA_CR_RESET;
+    int timeout = 10000;
+    while ((ring->dma_regs[AXI_DMA_S2MM_DMACR / 4] & AXI_DMA_CR_RESET) && --timeout) {
+        usleep(10);
+    }
+    if (timeout == 0) return -EIO;
+
+    /* 2. Re-arm and clean all descriptors */
+    for (size_t i = 0; i < ring->num_descs; i++) {
+        size_t next_i = (i + 1) % ring->num_descs;
+        uint32_t next_phys = (uint32_t)(WIFISDR_MEM_BASE_ADDR + WIFISDR_DESC_PHYS_OFFSET +
+                                        (next_i * sizeof(axi_dma_desc_t)));
+        uint32_t buf_phys  = (uint32_t)(WIFISDR_MEM_BASE_ADDR + WIFISDR_BUF_PHYS_OFFSET +
+                                        (i * ring->buf_size));
+
+        ring->descs[i].nxtdesc            = next_phys;
+        ring->descs[i].nxtdesc_msb        = 0;
+        ring->descs[i].buffer_address     = buf_phys;
+        ring->descs[i].buffer_address_msb = 0;
+        ring->descs[i].control            = (uint32_t)ring->buf_size;
+        ring->descs[i].status             = 0;
+    }
+
+    /* 3. Program first descriptor address */
+    uint32_t cur_phys = (uint32_t)(WIFISDR_MEM_BASE_ADDR + WIFISDR_DESC_PHYS_OFFSET);
+    ring->dma_regs[AXI_DMA_S2MM_CURDESC / 4] = cur_phys;
+
+    /* 4. Start DMA in Cyclic BD mode */
+    ring->dma_regs[AXI_DMA_S2MM_DMACR / 4] = AXI_DMA_CR_RS | AXI_DMA_CR_CYCLIC_BD;
+
+    /* 5. Trigger descriptor fetch by writing tail pointer to last descriptor */
+    uint32_t tail_phys = (uint32_t)(WIFISDR_MEM_BASE_ADDR + WIFISDR_DESC_PHYS_OFFSET +
+                                    ((ring->num_descs - 1) * sizeof(axi_dma_desc_t)));
+    ring->dma_regs[AXI_DMA_S2MM_TAILDESC / 4] = tail_phys;
+
+    ring->tail_idx = 0;
+    ring->is_running = true;
+    return 0;
+}
+
 int dma_ring_start(dma_ring_t *ring) {
     if (!ring) return -EINVAL;
     if (ring->is_running) return 0;
 
-    if (!ring->is_mock) {
-        /* 1. Reset S2MM channel */
-        ring->dma_regs[AXI_DMA_S2MM_DMACR / 4] = AXI_DMA_CR_RESET;
-        int timeout = 10000;
-        while ((ring->dma_regs[AXI_DMA_S2MM_DMACR / 4] & AXI_DMA_CR_RESET) && --timeout) {
-            usleep(10);
-        }
-        if (timeout == 0) return -EIO;
+    int rc = dma_ring_reset(ring);
+    if (rc != 0) return rc;
 
-        /* 2. Program first descriptor address */
-        uint32_t cur_phys = (uint32_t)(WIFISDR_MEM_BASE_ADDR + WIFISDR_DESC_PHYS_OFFSET);
-        ring->dma_regs[AXI_DMA_S2MM_CURDESC / 4] = cur_phys;
-
-        /* 3. Start DMA in Cyclic BD mode */
-        ring->dma_regs[AXI_DMA_S2MM_DMACR / 4] = AXI_DMA_CR_RS | AXI_DMA_CR_CYCLIC_BD;
-
-        /* 4. Trigger descriptor fetch by writing tail pointer */
-        uint32_t tail_phys = (uint32_t)(WIFISDR_MEM_BASE_ADDR + WIFISDR_DESC_PHYS_OFFSET +
-                                        ((ring->num_descs - 1) * sizeof(axi_dma_desc_t)));
-        ring->dma_regs[AXI_DMA_S2MM_TAILDESC / 4] = tail_phys;
-    }
-
-    ring->tail_idx = 0;
     ring->is_running = true;
     return 0;
 }
@@ -170,6 +195,14 @@ int dma_ring_acquire(dma_ring_t *ring, const uint8_t **buf_out, size_t *len_out,
         if (timeout_ms == 0) return -EAGAIN;
         uint64_t elapsed_us = get_time_us() - start_us;
         if (elapsed_us >= (uint64_t)timeout_ms * 1000ULL) {
+            if (!ring->is_mock && ring->dma_regs) {
+                uint32_t dmasr = ring->dma_regs[AXI_DMA_S2MM_DMASR / 4];
+                if (dmasr & (AXI_DMA_SR_HALTED | AXI_DMA_SR_IDLE | AXI_DMA_SR_DMAINT_ERR | AXI_DMA_SR_DMASLV_ERR | AXI_DMA_SR_DMADEC_ERR)) {
+                    /* Hardware exhausted ring buffer descriptors or halted; recover cleanly */
+                    dma_ring_reset(ring);
+                    return -EAGAIN;
+                }
+            }
             return -ETIMEDOUT;
         }
         usleep(10);

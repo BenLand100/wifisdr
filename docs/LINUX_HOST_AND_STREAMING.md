@@ -180,18 +180,35 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
     - 4 bytes: `"RTL0"` magic identifier.
     - 4 bytes: Tuner Type (`RTLSDR_TUNER_R820T = 5`).
     - 4 bytes: Supported gain step count (`29`).
-* **Serial Control Bus & Continuous Streaming Lifecycle**:
-  - Automatically started on boot via `/etc/init.d/S90wifisdr` with `--uart /dev/ttyPS1`.
-  - When clients connect, `rtl_tcp_server` issues `START` to guarantee active streaming and begins streaming IQ from `dma_ring`.
-  - Client disconnects do not terminate the ESP32 radio or stall the PL pipeline; streaming continues smoothly, allowing seamless reconnects from SDR++, GQRX, and SoapySDR probes.
-  - Dedicated background thread (`esp32_uart_reader`) reads ESP32 responses and logs them directly to `/var/log/rtl_tcp.log`.
+* **Serial Control Bus & On-Demand Streaming Lifecycle**:
+  - Automatically started on boot via `/etc/init.d/S90wifisdr` with `--uart /dev/ttyPS1`, leaving ESP32 and AXI DMA in standby mode (`streaming=0`).
+  - **Client Connect**: When an SDR client (e.g., SDR++, GQRX) connects to port 1234:
+    - Resets FPGA PL FIFOs and depacker via `wifisdr_ctrl_reset()`.
+    - Initializes and arms AXI DMA Scatter-Gather cyclic ring via `dma_ring_start()`.
+    - Commands ESP32-S3 over UART (`START`) to begin active dual-core streaming.
+  - **Client Disconnect**: When the client closes the TCP connection:
+    - Sets `client_active = false` and terminates client worker threads cleanly without hangs.
+    - Sends `STOP` to ESP32 over UART, returning radio to idle standby.
+    - Halts AXI DMA engine (`dma_ring_stop()`) and flushes FPGA FIFOs.
+    - Eliminates ring buffer exhaustion and DMA deadlocks that occur if the pipeline runs indefinitely with no network consumer.
+* **Network Socket Hardening & Flow Control**:
+  - `TCP_NODELAY = 1`: Disables Nagle's algorithm to eliminate network buffering latency.
+  - `SO_SNDBUF = 2 MiB`: Expands kernel socket send buffer to smooth network jitter and bursty client reads.
+  - `send_all()` with Drop-on-Full: If client socket buffers fill up completely, frames are dropped rather than deadlocking the DMA acquisition thread.
+  - **Odd-Byte Parity Tracking**: Tracks byte offset across socket writes to ensure partial writes never break 16-bit / 8-bit complex I/Q pair alignment.
+* **Sample Rate Decimation & Base Hardware Rate**:
+  - Hardware delivers ~7.82 MSPS base complex IQ from ESP32-S3 radio capture engine (477 frames/sec $\times$ 16,384 samples/frame).
+  - Multi-rate decimation downsamples the ~7.82 MSPS hardware stream to client-requested sample rates ($2.4\text{ MSPS}, 2.048\text{ MSPS}, 1.024\text{ MSPS}$, etc.) using an integer boxcar averaging anti-aliasing filter ($N = \lfloor 7.82\text{ MSPS} / \text{target\_rate} \rfloor$).
+* **Automatic Stall & Ring Overrun Recovery**:
+  - Dynamic DMA ring reset (`dma_ring_reset()`): If consumer drops behind and AXI DMA exhausts descriptors, the ring resets descriptor statuses and restarts DMA.
+  - Consecutive Timeout Recovery: After 3 consecutive DMA timeouts (~600 ms), the server automatically triggers an FPGA FIFO flush (`wifisdr_ctrl_reset()`) and DMA re-arm to clear any PL `dropping` state.
 * **Command Translation**:
   - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller.
-  - `0x02` (Set Sample Rate): Adjusts PL rate divider and decimation settings.
+  - `0x02` (Set Sample Rate): Dynamically recalibrates decimation filter factor.
   - `0x04` (Set Tuner Gain): Maps client gain values to ESP32 gain codes `0..63` and sends `GAIN <g>`.
 * **Dual Output Modes**:
   - **Standard RTL-SDR Mode (8-bit Unsigned IQ)**:
-    - Converts 16-bit signed IQ samples to unsigned 8-bit bytes: `u8 = (s16 >> 8) + 128`.
+    - Converts 16-bit signed IQ samples to unsigned 8-bit bytes: `u8 = (s16 >> 2) + 128` (with $[0, 255]$ clamping).
     - 100% plug-and-play compatible with SDR++, GQRX, SDR#, WebSDR, and GNU Radio (`gr-osmosdr`).
   - **Native 16-bit Signed Mode (`--raw16`)**:
     - Emits raw 16-bit signed IQ words directly for custom high-dynamic-range processing.

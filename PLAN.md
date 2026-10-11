@@ -483,6 +483,29 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
+### Step 13.7: RTL-TCP Streaming Stability, Rate Decimation & Stall Recovery
+* **Status**: Completed
+* **Goal**: Eliminate sporadic stalls, socket deadlocks, and ring buffer exhaust when streaming to SDR++ and remote SDR clients via the `rtl_tcp_server` daemon.
+* **Key Tasks**:
+  - Implement on-demand DMA and radio lifecycle in `host/server/rtl_tcp_server.c`: arm DMA descriptors and command ESP32 `START` only after client connection; cleanly halt DMA, flush FPGA FIFOs, and send ESP32 `STOP` on disconnect.
+  - Fix client worker hang by introducing `client_active` flag, cleanly terminating worker threads and preventing sockets from remaining stuck in `CLOSE_WAIT`.
+  - Add socket backpressure protections: enable `TCP_NODELAY`, 2 MiB `SO_SNDBUF`, non-blocking poll send with drop-on-full policy to avoid blocking DMA acquisition threads, and enforce odd-byte parity alignment to prevent complex I/Q sample phase swapping.
+  - Add multi-rate decimation with integer boxcar anti-aliasing filter calibrated to the measured base hardware capture rate of ~7.82 MSPS ($N = \lfloor 7.82\text{ MSPS} / \text{target\_rate} \rfloor$).
+  - Add DMA stall recovery: `dma_ring_reset()` dynamically re-arms descriptors on ring exhaustion, and server automatically triggers FPGA FIFO reset (`wifisdr_ctrl_reset()`) after consecutive DMA timeouts to clear `wifisdr_axis_out.v` dropping state.
+  - Add 1-second live console telemetry logging input packets, input MSPS, output packets, output MB/s, timeouts, and overruns.
+* **Artifacts**:
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`host/lib/dma_ring.h`](file:///home/benland100/Desktop/wifisdr/host/lib/dma_ring.h)
+  - [`host/lib/dma_ring.c`](file:///home/benland100/Desktop/wifisdr/host/lib/dma_ring.c)
+  - [`os/scripts/init_wifisdr.sh`](file:///home/benland100/Desktop/wifisdr/os/scripts/init_wifisdr.sh)
+  - [`scripts/test_rtltcp.py`](file:///home/benland100/Desktop/wifisdr/scripts/test_rtltcp.py)
+* **Verification**:
+  - Cross-compiled ARM binaries and deployed to MicroZed.
+  - End-to-end continuous streaming benchmark executed via `./scripts/test_rtltcp.py`: sustained 100 MB (~50 million complex samples) at ~7.3 MB/s with **zero timeouts, zero overruns, zero framing errors, and zero dropped connections**.
+  - Verified clean on-demand lifecycle on disconnect: ESP32 returns to standby (`streaming=0`), AXI DMA engine stops, and next client connects instantly without stale buffer lag.
+
+---
+
 ### Step 14 (Stretch Goal): PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
 * **Goal**: Implement digital down-conversion and decimation filters directly in the Zynq PL to downsample the 80 MSPS wideband stream into narrowband channels (e.g. 10 MSPS, 5 MSPS, 2.5 MSPS, 1 MSPS, 250 ksps) with high SNR and reduced network throughput.
 * **Key Tasks**:

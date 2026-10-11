@@ -50,9 +50,9 @@ start() {
             sleep 1
         fi
 
-        # Command ESP32 to start continuous streaming
-        echo "[WiFiSDR] Commanding ESP32 to enter streaming state..."
-        /usr/bin/wifisdr-ctl --esp-start >/dev/null 2>&1 || true
+        # Ensure ESP32 is in standby ready state (rtl_tcp_server will command START on connect)
+        echo "[WiFiSDR] Ensuring ESP32 is in standby ready state..."
+        /usr/bin/wifisdr-ctl --esp-stop >/dev/null 2>&1 || true
         usleep 200000 2>/dev/null || sleep 1
 
         # Query and display ESP32 radio status

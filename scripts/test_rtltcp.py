@@ -52,17 +52,34 @@ def main():
     s.sendall(struct.pack(">BI", 0x02, args.rate))
 
     # Receive IQ sample stream
+    import time
     print(f"[*] Receiving IQ sample stream ({args.bytes} bytes requested)...")
     received = bytearray()
-    while len(received) < args.bytes:
-        chunk = s.recv(min(65536, args.bytes - len(received)))
-        if not chunk:
-            break
-        received.extend(chunk)
+    t_start = time.time()
+    last_print = t_start
+    last_bytes = 0
 
-    print(f"[+] Successfully received {len(received)} bytes ({len(received) // 2} complex IQ samples)!")
+    try:
+        while len(received) < args.bytes:
+            chunk = s.recv(min(65536, args.bytes - len(received)))
+            if not chunk:
+                print("[-] Server closed connection (EOF).")
+                break
+            received.extend(chunk)
+            now = time.time()
+            if now - last_print >= 1.0:
+                mb_sec = (len(received) - last_bytes) / (now - last_print) / (1024 * 1024)
+                print(f"  -> {len(received) / 1024 / 1024:.2f} MB / {args.bytes / 1024 / 1024:.2f} MB ({mb_sec:.2f} MB/s)")
+                last_print = now
+                last_bytes = len(received)
+    except Exception as e:
+        print(f"[-] Recv error after {len(received)} bytes: {e}")
+
+    elapsed = time.time() - t_start
+    mb_total = len(received) / (1024 * 1024)
+    avg_speed = mb_total / elapsed if elapsed > 0 else 0
+    print(f"[+] Total received: {len(received)} bytes ({mb_total:.2f} MB) in {elapsed:.2f}s ({avg_speed:.2f} MB/s, {avg_speed / 2:.2f} MSPS)")
     s.close()
-    print("[+] Connection closed cleanly.")
     return 0
 
 if __name__ == "__main__":
