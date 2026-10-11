@@ -204,4 +204,31 @@ When an SDR application (e.g., SDR++, GQRX, GNU Radio) tunes the frequency via `
      $$\text{target\_cycle} = \text{cpu\_cycles}()$$
      This prevents Core 0 from bursting queued frames to catch up after the 10 ms calibration pause, maintaining smooth, continuous 80 MSPS transmission without FIFO overflow or link dropouts.
 
+---
+
+## 5. MicroZed Hardware Control Link (UART0 over EMIO)
+
+Rather than controlling the ESP32 front-end from host serial connections (which is strictly forbidden in normal SDR operation), the Zynq Processing System (PS) on the MicroZed controls the ESP32 directly across the physical carrier headers:
+
+* **Zynq Architecture**:
+  * Zynq PS `UART0` peripheral enabled and routed through **EMIO** to PL fabric.
+  * PL pin `U14` (`IO_L2P_T0_34` on MBCC-BK0 Header J5.21) drives **`uart0_tx`** (MicroZed $\rightarrow$ ESP32 GPIO 44 RX).
+  * PL pin `U15` (`IO_L2N_T0_34` on MBCC-BK0 Header J5.22) receives **`uart0_rx`** (ESP32 GPIO 43 TX $\rightarrow$ MicroZed).
+* **Linux Kernel Device**:
+  * Activated as `&uart0 { status = "okay"; current-speed = <115200>; };` in device tree.
+  * Exposed on Linux as **`/dev/ttyPS1`** (xuartps driver at `0xE0000000`, IRQ 26).
+* **ESP32 Firmware Configuration**:
+  * Hardware UART0 configured at boot via ESP-IDF `uart_param_config` and `uart_set_pin(UART_NUM_0, 43, 44, ...)`.
+  * Runs at 115200 baud, 8 data bits, no parity, 1 stop bit (8N1).
+  * Polled non-blocking via hardware FIFO in both idle standby and live 80 MSPS SIMD streaming modes.
+* **MicroZed Control Tooling**:
+  * `wifisdr-ctl --esp-ping`: verifies bidirectional ping/pong.
+  * `wifisdr-ctl --esp-status`: queries PLL frequency, lock state, capacitor code, and analog gain.
+  * `wifisdr-ctl --esp-freq <Hz>`: retunes carrier LO (e.g. `2412000000` to `2462000000`).
+  * `wifisdr-ctl --esp-gain <0..63>`: adjusts RF/BB analog gain.
+  * `wifisdr-ctl --esp-start` / `--esp-stop`: starts/stops IQ sample streaming.
+* **Network RTL-TCP Daemon Integration**:
+  * `rtl_tcp_server` opens `/dev/ttyPS1` on MicroZed, translating incoming client tuning requests (`0x01` frequency tune, `0x04` gain adjustment, connection lifecycle `START`/`STOP`) straight to the ESP32 over `/dev/ttyPS1`.
+  * Remote SDR software (e.g. SDR++, GQRX) connects solely over Ethernet TCP (`192.168.1.215:1234`), requiring zero serial connections on the host machine.
+
 

@@ -50,12 +50,63 @@ typedef struct {
     int current_gain_tenth_db;
 } server_ctx_t;
 
+#include <termios.h>
+
+static int open_esp32_uart(const char *dev) {
+    int fd = open(dev, O_RDWR | O_NOCTTY | O_NDELAY);
+    if (fd < 0) return -1;
+
+    struct termios tty;
+    if (tcgetattr(fd, &tty) != 0) {
+        close(fd);
+        return -1;
+    }
+
+    cfsetospeed(&tty, B115200);
+    cfsetispeed(&tty, B115200);
+    cfmakeraw(&tty);
+    tty.c_cflag |= (CLOCAL | CREAD);
+    tty.c_cc[VMIN] = 0;
+    tty.c_cc[VTIME] = 1;
+    if (tcsetattr(fd, TCSANOW, &tty) != 0) {
+        close(fd);
+        return -1;
+    }
+    tcflush(fd, TCIOFLUSH);
+    return fd;
+}
+
+static void *esp32_uart_reader(void *arg) {
+    server_ctx_t *ctx = (server_ctx_t *)arg;
+    char line_buf[256];
+    size_t line_idx = 0;
+
+    while (g_running) {
+        char ch;
+        int n = read(ctx->esp32_uart_fd, &ch, 1);
+        if (n > 0) {
+            if (ch == '\n' || ch == '\r') {
+                if (line_idx > 0) {
+                    line_buf[line_idx] = '\0';
+                    printf("[ESP32-RESP] %s\n", line_buf);
+                    line_idx = 0;
+                }
+            } else if (line_idx < sizeof(line_buf) - 1) {
+                line_buf[line_idx++] = ch;
+            }
+        } else {
+            usleep(10000); // 10ms
+        }
+    }
+    return NULL;
+}
+
 /* Translate tuning commands to ESP32 radio UART */
 static void send_esp32_cmd(server_ctx_t *ctx, const char *cmd) {
     if (ctx->esp32_uart_fd >= 0) {
-        ssize_t w1 = write(ctx->esp32_uart_fd, cmd, strlen(cmd));
-        ssize_t w2 = write(ctx->esp32_uart_fd, "\n", 1);
-        (void)w1; (void)w2;
+        write(ctx->esp32_uart_fd, cmd, strlen(cmd));
+        write(ctx->esp32_uart_fd, "\n", 1);
+        tcdrain(ctx->esp32_uart_fd);
     }
     printf("[ESP32-CMD] %s\n", cmd);
 }
@@ -85,7 +136,13 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
         case 0x04: /* Set Tuner Gain (tenth-dB) */
             ctx->current_gain_tenth_db = (int)param;
             printf("[rtl_tcp] Set tuner gain: %.1f dB\n", param / 10.0);
-            snprintf(cmd_buf, sizeof(cmd_buf), "GAIN %d", (int)param);
+            int gain_idx = (int)param;
+            if (gain_idx > 63) {
+                /* Map 0..496 tenth-dB (R820T gain scale) to 0..63 ESP32 gain index */
+                gain_idx = (gain_idx * 63 + 248) / 496;
+                if (gain_idx > 63) gain_idx = 63;
+            }
+            snprintf(cmd_buf, sizeof(cmd_buf), "GAIN %d", gain_idx);
             send_esp32_cmd(ctx, cmd_buf);
             break;
         case 0x08: /* Set AGC Mode */
@@ -97,9 +154,16 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
     }
 }
 
+typedef struct {
+    int client_fd;
+    server_ctx_t *ctx;
+} client_worker_arg_t;
+
 static void *client_cmd_worker(void *arg) {
-    int client_fd = *(int *)arg;
-    server_ctx_t *ctx = (server_ctx_t *)((void **)arg)[1];
+    client_worker_arg_t *carg = (client_worker_arg_t *)arg;
+    int client_fd = carg->client_fd;
+    server_ctx_t *ctx = carg->ctx;
+    free(carg);
 
     while (g_running) {
         rtl_tcp_cmd_t pkt;
@@ -130,8 +194,10 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
 
     /* Start client command receiver thread */
     pthread_t cmd_th;
-    void *args[2] = { &client_fd, ctx };
-    pthread_create(&cmd_th, NULL, client_cmd_worker, args);
+    client_worker_arg_t *carg = (client_worker_arg_t *)malloc(sizeof(client_worker_arg_t));
+    carg->client_fd = client_fd;
+    carg->ctx = ctx;
+    pthread_create(&cmd_th, NULL, client_cmd_worker, carg);
 
     /* Allocate translation buffer for 8-bit unsigned IQ */
     size_t max_samples = WIFISDR_PACKET_SIZE / 2;
@@ -243,10 +309,19 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (!uart_dev) {
+        if (access("/dev/ttyPS1", F_OK) == 0) {
+            uart_dev = "/dev/ttyPS1";
+        }
+    }
+
     if (uart_dev) {
-        ctx.esp32_uart_fd = open(uart_dev, O_RDWR | O_NOCTTY | O_NDELAY);
+        ctx.esp32_uart_fd = open_esp32_uart(uart_dev);
         if (ctx.esp32_uart_fd >= 0) {
-            printf("[rtl_tcp] Connected to ESP32 UART: %s\n", uart_dev);
+            printf("[rtl_tcp] Connected to ESP32 UART: %s (115200 8N1)\n", uart_dev);
+            pthread_t uart_th;
+            pthread_create(&uart_th, NULL, esp32_uart_reader, &ctx);
+            pthread_detach(uart_th);
         } else {
             fprintf(stderr, "Warning: Could not open ESP32 UART device %s\n", uart_dev);
         }

@@ -56,6 +56,8 @@ set_property -dict [list \
     CONFIG.PCW_UIPARAM_DDR_BOARD_DELAY1 {0.298} \
     CONFIG.PCW_UIPARAM_DDR_BOARD_DELAY2 {0.338} \
     CONFIG.PCW_UIPARAM_DDR_BOARD_DELAY3 {0.334} \
+    CONFIG.PCW_UART0_PERIPHERAL_ENABLE {1} \
+    CONFIG.PCW_UART0_UART0_IO {EMIO} \
     CONFIG.PCW_UART1_PERIPHERAL_ENABLE {1} \
     CONFIG.PCW_UART1_UART1_IO {MIO 48 .. 49} \
     CONFIG.PCW_ENET0_PERIPHERAL_ENABLE {1} \
@@ -103,6 +105,13 @@ connect_bd_net [get_bd_ports lane1_data] [get_bd_pins wifisdr/lane1_data]
 # External Hardware Reset Line to ESP32-S3 EN / CHIP_PU pin
 create_bd_port -dir O esp_rst_n
 connect_bd_net [get_bd_ports esp_rst_n] [get_bd_pins wifisdr/esp_rst_n]
+
+# External UART0 EMIO lines to ESP32-S3 (GPIO 44 RX, GPIO 43 TX)
+create_bd_port -dir O uart0_tx
+connect_bd_net [get_bd_ports uart0_tx] [get_bd_pins ps7/UART0_TX]
+
+create_bd_port -dir I uart0_rx
+connect_bd_net [get_bd_ports uart0_rx] [get_bd_pins ps7/UART0_RX]
 
 # ------------------------------------------------------------------------------
 # 4. AXI Direct Memory Access (AXI DMA) Engine

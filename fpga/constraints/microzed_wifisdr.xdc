@@ -62,6 +62,18 @@ set_property DRIVE 8 [get_ports esp_rst_n]
 set_property SLEW SLOW [get_ports esp_rst_n]
 
 # ------------------------------------------------------------------------------
+# Control UART0 EMIO to ESP32-S3 (GPIO 44 RX, GPIO 43 TX)
+# Pins: U14 (TX out to ESP RX), U15 (RX in from ESP TX) on MBCC-BK0 Header J5
+# ------------------------------------------------------------------------------
+set_property PACKAGE_PIN U14 [get_ports uart0_tx]
+set_property IOSTANDARD LVCMOS33 [get_ports uart0_tx]
+set_property DRIVE 8 [get_ports uart0_tx]
+set_property SLEW SLOW [get_ports uart0_tx]
+
+set_property PACKAGE_PIN U15 [get_ports uart0_rx]
+set_property IOSTANDARD LVCMOS33 [get_ports uart0_rx]
+
+# ------------------------------------------------------------------------------
 # Input Synchronization & Asynchronous Clock Groups
 # - GPIO data lines are synchronized via 2-stage synchronizers (ASYNC_REG).
 # - The PS clock (clk_fpga_0 @ 100 MHz) and PL MMCM clocks (clk_20m / 240M / 120M)

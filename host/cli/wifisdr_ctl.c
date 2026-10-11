@@ -18,11 +18,63 @@ static void print_usage(const char *prog) {
     printf("      --esp-reset     Hardware pulse reset to ESP32 (reboots chip)\n");
     printf("      --esp-hold      Assert hardware reset (holds ESP32 button down)\n");
     printf("      --esp-release   Release hardware reset (lets ESP32 run)\n");
+    printf("      --esp-ping      Send PING to ESP32 over /dev/ttyPS1 and print response\n");
+    printf("      --esp-status    Query ESP32 radio/streaming status over /dev/ttyPS1\n");
+    printf("      --esp-start     Send START streaming command to ESP32\n");
+    printf("      --esp-stop      Send STOP streaming command to ESP32\n");
+    printf("      --esp-freq <Hz> Tune ESP32 RF center frequency (e.g. 2412000000)\n");
+    printf("      --esp-gain <G>  Set ESP32 baseband/RF gain code (0..63)\n");
+    printf("      --esp-cmd <cmd> Send arbitrary command to ESP32 UART\n");
     printf("      --phase-step <N> Step MMCM phase by N steps (+N forward, -N backward, ~14.9 ps/step)\n");
     printf("      --phase-reset   Reset MMCM phase counter tracking to 0\n");
     printf("      --data-late <H> Set data_late bitmask 0xL1L0 (e.g. 0x0000 or 0xFFFF)\n");
     printf("      --pin-errors    Read per-pin marker bit error counts for all 16 pins\n");
     printf("  -h, --help          Show this help message\n");
+}
+
+#include <termios.h>
+#include <unistd.h>
+#include <fcntl.h>
+
+static int send_esp_uart_cmd(const char *cmd, char *resp, size_t resp_len) {
+    const char *port = "/dev/ttyPS1";
+    int fd = open(port, O_RDWR | O_NOCTTY | O_NDELAY);
+    if (fd < 0) {
+        perror("Failed to open /dev/ttyPS1");
+        return -1;
+    }
+
+    struct termios tty;
+    if (tcgetattr(fd, &tty) == 0) {
+        cfsetospeed(&tty, B115200);
+        cfsetispeed(&tty, B115200);
+        cfmakeraw(&tty);
+        tty.c_cflag |= (CLOCAL | CREAD);
+        tty.c_cc[VMIN] = 0;
+        tty.c_cc[VTIME] = 3; // 300 ms timeout
+        tcsetattr(fd, TCSANOW, &tty);
+    }
+    tcflush(fd, TCIOFLUSH);
+
+    write(fd, cmd, strlen(cmd));
+    if (cmd[strlen(cmd)-1] != '\n') write(fd, "\n", 1);
+    tcdrain(fd);
+
+    if (resp && resp_len > 0) {
+        size_t total = 0;
+        for (int i = 0; i < 20; i++) {
+            usleep(25000);
+            int n = read(fd, resp + total, resp_len - 1 - total);
+            if (n > 0) {
+                total += n;
+                resp[total] = '\0';
+                if (strchr(resp, '\n')) break;
+            }
+        }
+        resp[total] = '\0';
+    }
+    close(fd);
+    return 0;
 }
 
 int main(int argc, char *argv[]) {
@@ -50,6 +102,8 @@ int main(int argc, char *argv[]) {
     bool phase_reset = false;
     int data_late_val = -1;
     bool show_pin_errors = false;
+    const char *esp_cmd_to_send = NULL;
+    char esp_cmd_buf[64] = {0};
 
     static struct option long_opts[] = {
         {"status",      no_argument,       0, 's'},
@@ -67,6 +121,13 @@ int main(int argc, char *argv[]) {
         {"phase-reset", no_argument,       0, 1005},
         {"data-late",   required_argument, 0, 1006},
         {"pin-errors",  no_argument,       0, 1007},
+        {"esp-ping",    no_argument,       0, 1010},
+        {"esp-status",  no_argument,       0, 1011},
+        {"esp-start",   no_argument,       0, 1012},
+        {"esp-stop",    no_argument,       0, 1013},
+        {"esp-freq",    required_argument, 0, 1014},
+        {"esp-gain",    required_argument, 0, 1015},
+        {"esp-cmd",     required_argument, 0, 1016},
         {"help",        no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
@@ -95,6 +156,21 @@ int main(int argc, char *argv[]) {
             case 1005: phase_reset = true; break;
             case 1006: data_late_val = (int)strtoul(optarg, NULL, 0); break;
             case 1007: show_pin_errors = true; break;
+            case 1010: esp_cmd_to_send = "PING"; break;
+            case 1011: esp_cmd_to_send = "STATUS"; break;
+            case 1012: esp_cmd_to_send = "START"; break;
+            case 1013: esp_cmd_to_send = "STOP"; break;
+            case 1014:
+                snprintf(esp_cmd_buf, sizeof(esp_cmd_buf), "FREQ %s", optarg);
+                esp_cmd_to_send = esp_cmd_buf;
+                break;
+            case 1015:
+                snprintf(esp_cmd_buf, sizeof(esp_cmd_buf), "GAIN %s", optarg);
+                esp_cmd_to_send = esp_cmd_buf;
+                break;
+            case 1016:
+                esp_cmd_to_send = optarg;
+                break;
             case 'h':
             default:
                 print_usage(argv[0]);
@@ -171,7 +247,16 @@ int main(int argc, char *argv[]) {
         printf("=======================================================\n\n");
     }
 
-    if (show_status || (mode_to_set < 0 && !do_reset && phase_steps_req == 0 && data_late_val < 0 && !show_pin_errors)) {
+    if (esp_cmd_to_send) {
+        printf("[WiFiSDR] Sending ESP32 UART command: '%s'...\n", esp_cmd_to_send);
+        char resp[512] = {0};
+        if (send_esp_uart_cmd(esp_cmd_to_send, resp, sizeof(resp)) == 0) {
+            printf("[WiFiSDR] ESP32 Response: %s", resp);
+            if (resp[0] && resp[strlen(resp)-1] != '\n') printf("\n");
+        }
+    }
+
+    if (show_status || (mode_to_set < 0 && !do_reset && phase_steps_req == 0 && data_late_val < 0 && !show_pin_errors && !esp_pulse && !esp_hold && !esp_release && !esp_cmd_to_send)) {
         wifisdr_diag_info_t diag;
         wifisdr_ctrl_get_diag(&ctrl, &diag);
 

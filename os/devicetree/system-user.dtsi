@@ -52,6 +52,12 @@
     current-speed = <115200>;
 };
 
+/* ESP32-S3 Hardware Control Link (UART0 on EMIO pins U14/U15) */
+&uart0 {
+    status = "okay";
+    current-speed = <115200>;
+};
+
 /* MicroZed SD Card Interface (SDIO 0) */
 &sdhci0 {
     status = "okay";

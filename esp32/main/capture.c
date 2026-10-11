@@ -15,6 +15,9 @@
 #include "soc/systimer_reg.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "driver/gpio.h"
+#include "driver/uart.h"
+#include "esp_rom_gpio.h"
+#include "soc/gpio_sig_map.h"
 
 #define RING_MASK         (LINK_RING_PAIRS - 1u)
 #define SENTINEL          0xA5C33C5Au
@@ -26,7 +29,7 @@
 /* UART0 Registers for runtime command polling */
 #define UART0_FIFO_REG       0x60000000U
 #define UART0_STATUS_REG     0x6000001CU
-#define UART_RXFIFO_CNT_MASK 0x000000FFU
+#define UART_RXFIFO_CNT_MASK 0x000003FFU
 
 /* Streaming, Mode, and Sequence state */
 static volatile bool s_streaming_active = false;
@@ -192,7 +195,7 @@ static void send_response(const char *msg) {
     fflush(stdout);
     const char *p = msg;
     while (*p) {
-        while (((REG_READ(UART0_STATUS_REG) >> 16) & 0xFF) >= 120) {}
+        while (((REG_READ(UART0_STATUS_REG) >> 16) & 0x3FF) >= 120) {}
         REG_WRITE(UART0_FIFO_REG, (uint32_t)(uint8_t)*p++);
     }
 }
@@ -342,6 +345,20 @@ void capture_init(void) {
     s_global_seq = 0;
     s_retune_pending = false;
     s_gain_pending = false;
+
+    /* Initialize UART0 on GPIO 43 (TX) and GPIO 44 (RX) for MicroZed link */
+    uart_config_t uart_config = {
+        .baud_rate = 115200,
+        .data_bits = UART_DATA_8_BITS,
+        .parity    = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    uart_param_config(UART_NUM_0, &uart_config);
+    uart_set_pin(UART_NUM_0, GPIO_NUM_43, GPIO_NUM_44, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    gpio_set_pull_mode(GPIO_NUM_44, GPIO_PULLUP_ONLY);
+    send_response("[WiFiSDR] UART0 link initialized at 115200 baud\n");
 }
 
 void capture_set_mode(capture_mode_t mode) {
