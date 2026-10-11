@@ -71,6 +71,8 @@ extern "C" {
 #define WIFISDR_CR_ESP_BOOT_N       (1U << 5)   /* 1 = Normal Run, 0 = ROM Bootloader / Download Mode */
 #define WIFISDR_CR_RATE_DIV_SHIFT   8U
 #define WIFISDR_CR_RATE_DIV_MASK    (0xFFU << WIFISDR_CR_RATE_DIV_SHIFT)
+#define WIFISDR_CR_DECIM_SHIFT      16U
+#define WIFISDR_CR_DECIM_MASK       (0xFFU << WIFISDR_CR_DECIM_SHIFT)
 #define WIFISDR_CR_SOFT_RESET       (1U << 31)
 
 /* Test Pattern Modes */

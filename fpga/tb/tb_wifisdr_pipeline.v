@@ -58,6 +58,7 @@ module tb_wifisdr_pipeline;
         .cfg_test_mode_en  (cfg_test_mode_en),
         .cfg_test_mode_sel (cfg_test_mode_sel),
         .cfg_test_rate_div (cfg_test_rate_div),
+        .cfg_decim_rate    (8'd1),
         .stat_pll_locked   (stat_pll_locked),
         .stat_frame_count  (stat_frame_count),
         .stat_current_seq  (stat_current_seq),

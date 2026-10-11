@@ -59,6 +59,7 @@ module wifisdr_ip_top (
     wire       cfg_esp_boot_n;
     wire [7:0] cfg_test_rate_div;
     wire       cfg_soft_rst;
+    wire [7:0] cfg_decim_rate;
     wire [7:0] cfg_lane0_data_late;
     wire [7:0] cfg_lane1_data_late;
     wire [3:0] cfg_pin_err_sel;
@@ -118,6 +119,7 @@ module wifisdr_ip_top (
         .cfg_esp_boot_n      (cfg_esp_boot_n),
         .cfg_test_rate_div   (cfg_test_rate_div),
         .cfg_soft_rst        (cfg_soft_rst),
+        .cfg_decim_rate      (cfg_decim_rate),
         .cfg_lane0_data_late (cfg_lane0_data_late),
         .cfg_lane1_data_late (cfg_lane1_data_late),
         .cfg_pin_err_sel     (cfg_pin_err_sel),
@@ -149,6 +151,7 @@ module wifisdr_ip_top (
         .cfg_test_mode_en    (cfg_test_mode_en),
         .cfg_test_mode_sel   (cfg_test_mode_sel),
         .cfg_test_rate_div   (cfg_test_rate_div),
+        .cfg_decim_rate      (cfg_decim_rate),
         .stat_pll_locked     (stat_pll_locked),
         .stat_frame_count    (stat_frame_count),
         .stat_current_seq    (stat_current_seq),

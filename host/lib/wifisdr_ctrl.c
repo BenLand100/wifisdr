@@ -91,6 +91,27 @@ int wifisdr_ctrl_set_mode(wifisdr_ctrl_t *ctx, wifisdr_test_mode_t mode, uint8_t
     return 0;
 }
 
+int wifisdr_ctrl_set_decim(wifisdr_ctrl_t *ctx, uint8_t decim) {
+    if (!ctx) return -1;
+    if (decim == 0) decim = 1;
+    uint32_t val = (((uint32_t)decim << WIFISDR_CR_DECIM_SHIFT) & WIFISDR_CR_DECIM_MASK);
+    if (ctx->is_mock) {
+        ctx->mock_cr = (ctx->mock_cr & ~WIFISDR_CR_DECIM_MASK) | val;
+        return 0;
+    }
+    uint32_t cur_cr = ctx->regs[WIFISDR_REG_CR / 4];
+    ctx->regs[WIFISDR_REG_CR / 4] = (cur_cr & ~WIFISDR_CR_DECIM_MASK) | val;
+    return 0;
+}
+
+int wifisdr_ctrl_get_decim(wifisdr_ctrl_t *ctx, uint8_t *decim) {
+    if (!ctx || !decim) return -1;
+    uint32_t cr = ctx->is_mock ? ctx->mock_cr : ctx->regs[WIFISDR_REG_CR / 4];
+    *decim = (uint8_t)((cr & WIFISDR_CR_DECIM_MASK) >> WIFISDR_CR_DECIM_SHIFT);
+    if (*decim == 0) *decim = 1;
+    return 0;
+}
+
 int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info) {
     if (!ctx || !info) return -1;
     memset(info, 0, sizeof(*info));

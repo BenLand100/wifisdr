@@ -413,5 +413,41 @@ An automated sweep tool steps the MMCM phase across 280 steps, queries link erro
    * Under this condition, resetting the host DMA engine via software (`dma_ring_reset()`) is necessary but not sufficient: the FPGA datapath register may remain stalled in `pend_last`.
    * **Mandatory Recovery Invariant**: Software must always pulse `wifisdr_ctrl_reset()` (`REG_CR[31]` asserting `pipe_rst`) whenever restarting or resetting the DMA ring. This flushes the CDC FIFO, clears the `dropping` and `pend_last` states in `wifisdr_axis_out.v`, and guarantees that the next packet received by the armed DMA descriptors begins cleanly with a valid header.
 
+---
+
+## 11. Multi-Rate PL Decimator & Anti-Aliasing Boxcar Filter (`wifisdr_decimator.v`)
+
+```
+   120 MHz Input Sample Mux ──► [24-bit Signed Acc] ──► [Bit-Shift >>> k] ──► [TLAST on 16383] ──► wifisdr_axis_out
+   {mux_sample_q, mux_sample_i}           ▲                     │
+                                          │                     ▼
+                                   [cfg_decim_rate]      16-bit Decimated Sample
+```
+
+### 1. Architectural Motivation
+The ESP32-S3 and parallel input stage continuously deliver wideband RF at 80 MSPS. Performing software decimation and filtering on 160 million 16-bit values per second in user space overloaded the 667 MHz Cortex-A9 host CPU. Placing multi-rate decimation directly in the FPGA Programmable Logic eliminates host processing load, allowing the CPU to service network sockets at < 5% utilization.
+
+### 2. Supported Rates & Power-of-Two Bit Shifts
+The decimation factor $M$ is programmed dynamically via AXI-Lite register `0x00` (`CR[23:16]`):
+
+| `CR[23:16]` | Factor ($M$) | Shift ($k$) | Output Sample Rate | RF Bandwidth Span |
+|---|---|---|---|---|
+| `0x00` / `0x01` | 1x (Bypass) | 0 | **80.00 MSPS** | 80 MHz Wideband |
+| `0x02` | 2x | 1 | **40.00 MSPS** | 40 MHz Slice |
+| `0x04` | 4x | 2 | **20.00 MSPS** | 20 MHz Slice |
+| `0x08` | 8x | 3 | **10.00 MSPS** | 10 MHz Slice |
+| `0x10` | 16x | 4 | **5.00 MSPS** | 5 MHz Channel |
+| `0x20` | 32x | 5 | **2.50 MSPS** | 2.5 MHz RTL-SDR |
+| `0x40` | 64x | 6 | **1.25 MSPS** | 1.25 MHz Narrowband |
+
+### 3. Boxcar Anti-Aliasing & Arithmetic
+- Uses dual 24-bit sign-extended accumulators for $I$ and $Q$.
+- When $M$ valid samples have been accumulated, the sum is shifted right by $k = \log_2 M$ (`>>> shift_bits`), implementing moving average lowpass filtering to attenuate out-of-band aliasing.
+- Uses **zero DSP slices** and **zero Block RAMs** — synthesis relies strictly on slice LUT adders and multiplexers.
+
+### 4. Constant Descriptor Size Invariant
+- Regardless of decimation factor ($1\times$ to $64\times$), `wifisdr_decimator.v` asserts `out_last` synchronously on the **16,384th decimated sample**.
+- This guarantees that each AXI DMA S2MM Scatter-Gather descriptor always receives an exact **64 KiB packet** (`16384 samples * 4 bytes`), preserving cyclic ring buffer operation without reallocating DMA descriptors.
+
 
 

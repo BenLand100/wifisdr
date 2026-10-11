@@ -68,6 +68,7 @@ module wifisdr_ctrl_axi #(
     output reg                               cfg_esp_boot_n,
     output reg  [7:0]                        cfg_test_rate_div,
     output reg                               cfg_soft_rst,
+    output reg  [7:0]                        cfg_decim_rate,
     output reg  [7:0]                        cfg_lane0_data_late,
     output reg  [7:0]                        cfg_lane1_data_late,
     output reg  [3:0]                        cfg_pin_err_sel,
@@ -110,13 +111,14 @@ module wifisdr_ctrl_axi #(
             s_axi_wready        <= 1'b0;
             s_axi_bvalid        <= 1'b0;
             s_axi_bresp         <= 2'b00;
-            reg_ctrl            <= 32'h00000030; // Bits 4 & 5 default = 1 (ESP32 enabled, Boot normal)
+            reg_ctrl            <= 32'h00010030; // Bits 4 & 5 default = 1, Decim = 1 (Bypass)
             cfg_test_mode_en    <= 1'b0;
             cfg_test_mode_sel   <= 2'b00;
             cfg_esp_rst_n       <= 1'b1;         // Released by default
             cfg_esp_boot_n      <= 1'b1;         // Released by default (Normal run)
             cfg_test_rate_div   <= 8'd0;
             cfg_soft_rst        <= 1'b0;
+            cfg_decim_rate      <= 8'd1;         // 1x (Bypass) default
             cfg_lane0_data_late <= 8'h00;
             cfg_lane1_data_late <= 8'hFF; // Default Lane 1 late sampling edge
             cfg_pin_err_sel     <= 4'h0;
@@ -162,6 +164,7 @@ module wifisdr_ctrl_axi #(
                         cfg_esp_rst_n     <= s_axi_wdata[4];
                         cfg_esp_boot_n    <= s_axi_wdata[5];
                         cfg_test_rate_div <= s_axi_wdata[15:8];
+                        if (s_axi_wstrb[2]) cfg_decim_rate <= s_axi_wdata[23:16];
                         cfg_soft_rst      <= s_axi_wdata[31];
                     end
 

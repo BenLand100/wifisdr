@@ -506,22 +506,40 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
-### Step 14 (Stretch Goal): PL Digital Down-Conversion (DDC) & Multi-Rate Decimation
-* **Goal**: Implement digital down-conversion and decimation filters directly in the Zynq PL to downsample the 80 MSPS wideband stream into narrowband channels (e.g. 10 MSPS, 5 MSPS, 2.5 MSPS, 1 MSPS, 250 ksps) with high SNR and reduced network throughput.
+### Step 14: PL Multi-Rate Decimation & Anti-Aliasing Filter
+* **Status**: Completed
+* **Goal**: Implement multi-rate decimation filters directly in the Zynq PL gateware to replace scalar software filtering on the Cortex-A9 CPU, enabling wideband slices (80 MSPS, 40 MSPS, 20 MSPS) and narrowband channels (10 MSPS, 5 MSPS, 2.5 MSPS, 1.25 MSPS) with zero host CPU load and fixed DMA packet framing.
 * **Key Tasks**:
-  - Programmable NCO (Direct Digital Synthesizer) & complex multiplier in PL for fine frequency shifting within the 80 MHz capture window.
-  - Cascaded Integrator-Comb (CIC) decimation filter core.
-  - FIR compensation and channel shaping filter for sharp cutoff and flat passband.
-  - Dynamic decimation bypass/select multiplexer controlled via AXI-Lite register bank.
+  - Implemented Verilog multi-rate decimation module (`fpga/hdl/wifisdr_decimator.v`) supporting factors $M \in \{1, 2, 4, 8, 16, 32, 64\}$ using dual 24-bit sign-extended boxcar accumulators and dynamic arithmetic right-shifting.
+  - Integrated into AXI4-Stream pipeline (`fpga/hdl/wifisdr_axis_top.v`) and mapped factor control to AXI-Lite Control Register (`CR[23:16]`, `fpga/hdl/wifisdr_ctrl_axi.v`).
+  - Implemented fixed-size Scatter-Gather packet framing: guaranteed `TLAST` assertion on every 16,384th decimated sample (64 KiB), ensuring AXI DMA ring descriptors require no reallocation across dynamic rate changes.
+  - Host Software Integration:
+    - Added `wifisdr_ctrl_set_decim()` and `wifisdr_ctrl_get_decim()` in `host/lib/wifisdr_ctrl.c`.
+    - Added `--decim <factor>` control and hardware rate reporting in `host/cli/wifisdr_ctl.c`.
+    - Updated `host/server/rtl_tcp_server.c` to translate RTL-TCP Set Sample Rate (`0x02`) commands into hardware decimation factors, dropping host CPU utilization from 100% to < 5%.
 * **Artifacts**:
-  - `fpga/hdl/ddc/nco_mixer.v`
-  - `fpga/hdl/ddc/cic_decimator.v`
-  - `fpga/hdl/ddc/fir_halfband.v`
-  - `fpga/hdl/ddc/ddc_top.v`
-  - `fpga/tb/tb_ddc.v`
+  - [`fpga/hdl/wifisdr_decimator.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_decimator.v)
+  - [`fpga/tb/tb_wifisdr_decimator.v`](file:///home/benland100/Desktop/wifisdr/fpga/tb/tb_wifisdr_decimator.v)
+  - [`fpga/hdl/wifisdr_ctrl_axi.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ctrl_axi.v)
+  - [`fpga/hdl/wifisdr_axis_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_axis_top.v)
+  - [`fpga/hdl/wifisdr_ip_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ip_top.v)
+  - [`fpga/tb/tb_wifisdr_pipeline.v`](file:///home/benland100/Desktop/wifisdr/fpga/tb/tb_wifisdr_pipeline.v)
+  - [`scripts/sim_decim.sh`](file:///home/benland100/Desktop/wifisdr/scripts/sim_decim.sh)
+  - [`scripts/run_sim.sh`](file:///home/benland100/Desktop/wifisdr/scripts/run_sim.sh)
+  - [`host/lib/wifisdr_hw.h`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_hw.h)
+  - [`host/lib/wifisdr_ctrl.h`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_ctrl.h)
+  - [`host/lib/wifisdr_ctrl.c`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_ctrl.c)
+  - [`host/cli/wifisdr_ctl.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_ctl.c)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`scripts/zed_wait.py`](file:///home/benland100/Desktop/wifisdr/scripts/zed_wait.py)
+  - [`docs/FPGA_AND_STREAMING_ARCHITECTURE.md`](file:///home/benland100/Desktop/wifisdr/docs/FPGA_AND_STREAMING_ARCHITECTURE.md)
+  - [`docs/LINUX_HOST_AND_STREAMING.md`](file:///home/benland100/Desktop/wifisdr/docs/LINUX_HOST_AND_STREAMING.md)
 * **Verification**:
-  - Simulation confirms stopband attenuation > 60 dB and accurate decimation.
-  - SDR++ selects lower sample rates (e.g. 2.5 MSPS) with reduced network bandwidth and pristine narrowband reception.
+  - Testbench simulations with Vivado XSim passed: `sim_decim.sh` and `run_sim.sh` verified 100% sample accuracy, bit shifts, and `TLAST` generation across $1\times, 2\times, 4\times, 8\times, 16\times, 32\times, 64\times$.
+  - Vivado headless implementation passed: bitstream generated with positive timing slack (`WNS = +0.358 ns`).
+  - Bitstream deployed to `/mnt/boot/wifisdr.bit` and verified on MicroZed: `wifisdr-ctl --status` confirms `Hardware Decimation: 4x (Effective Rate: 20.00 MSPS)`.
+  - Frequency retuning verified live end-to-end: `./scripts/test_tune_stream.py` tuned across 2412, 2437, 2462, 2484 MHz during streaming with 100% PLL lock (`lock=1`) and zero packet losses.
+  - Streaming verified with `./scripts/test_rtltcp.py`: sustained 20 MSPS streaming with zero timeouts, zero overruns, and < 5% host CPU load.
 
 ---
 

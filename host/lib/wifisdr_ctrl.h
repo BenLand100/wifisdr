@@ -96,6 +96,12 @@ int wifisdr_ctrl_reset(wifisdr_ctrl_t *ctx);
 int wifisdr_ctrl_set_mode(wifisdr_ctrl_t *ctx, wifisdr_test_mode_t mode, uint8_t rate_div);
 
 /**
+ * Configure hardware multi-rate decimation factor (1=Bypass/80M, 2=40M, 4=20M, 8=10M, 16=5M, 32=2.5M).
+ */
+int wifisdr_ctrl_set_decim(wifisdr_ctrl_t *ctx, uint8_t decim);
+int wifisdr_ctrl_get_decim(wifisdr_ctrl_t *ctx, uint8_t *decim);
+
+/**
  * Read current hardware status and diagnostics.
  */
 int wifisdr_ctrl_get_diag(wifisdr_ctrl_t *ctx, wifisdr_diag_info_t *info);

@@ -128,11 +128,21 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
         case 0x02: /* Set Sample Rate */
             ctx->current_rate_hz = param;
             printf("[rtl_tcp] Set sample rate: %u Hz (%.3f MSPS)\n", param, param / 1e6);
-            /* Adjust rate divider in PL test generator if in test mode */
-            if (param <= 10000000) {
-                wifisdr_ctrl_set_mode(&ctx->ctrl, WIFISDR_MODE_LIVE, 3);
-            } else {
-                wifisdr_ctrl_set_mode(&ctx->ctrl, WIFISDR_MODE_LIVE, 0);
+            {
+                uint8_t decim = 1;
+                if (param > 0 && param < 80000000U) {
+                    uint32_t d = (uint32_t)(80000000ULL / param);
+                    if (d >= 64) decim = 64;
+                    else if (d >= 32) decim = 32;
+                    else if (d >= 16) decim = 16;
+                    else if (d >= 8)  decim = 8;
+                    else if (d >= 4)  decim = 4;
+                    else if (d >= 2)  decim = 2;
+                    else decim = 1;
+                }
+                printf("[rtl_tcp] Configured hardware PL decimation: %ux (Effective rate: %.2f MSPS)\n",
+                       (unsigned)decim, 80.0 / decim);
+                wifisdr_ctrl_set_decim(&ctx->ctrl, decim);
             }
             break;
         case 0x03: /* Set Gain Mode */
@@ -319,47 +329,22 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
                     break;
                 }
             } else {
-                /* Target sample rate decimation and conversion to 8-bit unsigned IQ */
-                uint32_t target_rate = ctx->current_rate_hz;
-                if (target_rate == 0) target_rate = 8000000;
-                int decim = (int)(7820000ULL / target_rate);
-                if (decim < 1) decim = 1;
-
+                /* Hardware PL already decimates stream; convert 16-bit signed IQ to 8-bit unsigned RTL-SDR IQ */
                 const int16_t *s16 = (const int16_t *)payload_ptr;
-                size_t in_pairs = payload_bytes / 4;
-                size_t out_samples = 0;
-
-                if (decim == 1) {
-                    size_t num_s = in_pairs * 2;
-                    if (num_s > max_samples) num_s = max_samples;
-                    for (size_t s = 0; s < num_s; s++) {
-                        int v = (s16[s] >> 2) + 128;
-                        if (v < 0) v = 0; else if (v > 255) v = 255;
-                        u8_buf[s] = (uint8_t)v;
-                    }
-                    out_samples = num_s;
-                } else {
-                    for (size_t i = 0; i + (size_t)decim <= in_pairs && out_samples + 1 < max_samples; i += (size_t)decim) {
-                        int32_t sum_i = 0, sum_q = 0;
-                        for (int k = 0; k < decim; k++) {
-                            sum_i += s16[2 * (i + k) + 0];
-                            sum_q += s16[2 * (i + k) + 1];
-                        }
-                        int v_i = ((sum_i / decim) >> 2) + 128;
-                        int v_q = ((sum_q / decim) >> 2) + 128;
-                        if (v_i < 0) v_i = 0; else if (v_i > 255) v_i = 255;
-                        if (v_q < 0) v_q = 0; else if (v_q > 255) v_q = 255;
-                        u8_buf[out_samples++] = (uint8_t)v_i;
-                        u8_buf[out_samples++] = (uint8_t)v_q;
-                    }
+                size_t num_s = payload_bytes / 2;
+                if (num_s > max_samples) num_s = max_samples;
+                for (size_t s = 0; s < num_s; s++) {
+                    int v = (s16[s] >> 2) + 128;
+                    if (v < 0) v = 0; else if (v > 255) v = 255;
+                    u8_buf[s] = (uint8_t)v;
                 }
 
-                if (!send_all(client_fd, u8_buf, out_samples, &carg->client_active)) {
+                if (!send_all(client_fd, u8_buf, num_s, &carg->client_active)) {
                     dma_ring_release(&ctx->ring);
                     break;
                 }
                 pkts_sent++;
-                bytes_sent += out_samples;
+                bytes_sent += num_s;
             }
         }
 

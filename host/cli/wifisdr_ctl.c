@@ -108,6 +108,7 @@ int main(int argc, char *argv[]) {
     bool phase_reset = false;
     int data_late_val = -1;
     bool show_pin_errors = false;
+    int decim_to_set = -1;
     const char *esp_cmd_to_send = NULL;
     char esp_cmd_buf[64] = {0};
 
@@ -137,6 +138,7 @@ int main(int argc, char *argv[]) {
         {"esp-freq",    required_argument, 0, 1014},
         {"esp-gain",    required_argument, 0, 1015},
         {"esp-cmd",     required_argument, 0, 1016},
+        {"decim",       required_argument, 0, 1020},
         {"help",        no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
@@ -183,12 +185,18 @@ int main(int argc, char *argv[]) {
             case 1017: esp_bootloader = true; break;
             case 1018: esp_boot_hold = true; break;
             case 1019: esp_boot_release = true; break;
+            case 1020: decim_to_set = atoi(optarg); break;
             case 'h':
             default:
                 print_usage(argv[0]);
                 wifisdr_ctrl_close(&ctrl);
                 return (opt == 'h') ? 0 : 1;
         }
+    }
+
+    if (decim_to_set >= 0) {
+        printf("[WiFiSDR] Setting hardware decimation rate to %d (1=80M, 2=40M, 4=20M, 8=10M...)\n", decim_to_set);
+        wifisdr_ctrl_set_decim(&ctrl, (uint8_t)decim_to_set);
     }
 
     if (do_reset) {
@@ -302,8 +310,13 @@ int main(int argc, char *argv[]) {
         printf(" MMCM PLL Status:     %s\n", diag.pll_locked ? "LOCKED (20 MHz forward clock OK)" : "UNLOCKED (No clock detected)");
         printf(" Stream Activity:     %s\n", diag.frame_active ? "ACTIVE (Data frames streaming)" : "IDLE");
         printf(" CRC Status:          %s\n", diag.crc_mismatch ? "ERROR DETECTED" : "OK (All CRCs match)");
+        uint8_t cur_decim = 1;
+        wifisdr_ctrl_get_decim(&ctrl, &cur_decim);
+        double eff_rate = 80.0 / (cur_decim ? cur_decim : 1);
+
         printf(" Active Pattern Mode: %s\n", mode_str);
         printf(" Rate Clock Divider:  %u\n", (unsigned)diag.rate_div);
+        printf(" Hardware Decimation: %ux (Effective Rate: %.2f MSPS)\n", (unsigned)cur_decim, eff_rate);
         printf(" Physical Pins (0x10): 0x%04X (Lane 1: 0x%02X, Lane 0: 0x%02X)\n",
                (unsigned)diag.raw_pins, (unsigned)((diag.raw_pins >> 8) & 0xFF), (unsigned)(diag.raw_pins & 0xFF));
         printf(" Frame Counter:       %u frames (%llu bytes)\n",

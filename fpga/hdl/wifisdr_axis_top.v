@@ -19,6 +19,7 @@ module wifisdr_axis_top (
     input  wire        cfg_test_mode_en,   // 1 = Enable synthetic test pattern generator
     input  wire [1:0]  cfg_test_mode_sel,  // 00=Ramp, 01=Tone, 10=PRBS
     input  wire [7:0]  cfg_test_rate_div,  // Test pattern rate divider
+    input  wire [7:0]  cfg_decim_rate,     // Multi-rate decimation factor (1=80M, 2=40M, 4=20M...)
 
     // Status & Diagnostics
     output wire        stat_pll_locked,    // MMCM lock status
@@ -319,12 +320,26 @@ module wifisdr_axis_top (
     );
 
     // -------------------------------------------------------------------------
-    // 8. Source Multiplexer & AXI4-Stream Output Stage
+    // 8. Source Multiplexer & Multi-Rate Decimator Stage
     // -------------------------------------------------------------------------
     wire [15:0] mux_sample_i     = cfg_test_mode_en ? test_sample_i     : live_sample_i;
     wire [15:0] mux_sample_q     = cfg_test_mode_en ? test_sample_q     : live_sample_q;
     wire        mux_sample_valid = cfg_test_mode_en ? test_sample_valid : live_sample_valid;
-    wire        mux_sample_last  = cfg_test_mode_en ? test_sample_last  : live_sample_last;
+
+    wire [31:0] decim_sample_data;
+    wire        decim_sample_valid;
+    wire        decim_sample_last;
+
+    wifisdr_decimator decim_inst (
+        .clk            (clk_120m),
+        .reset          (r_rst_120),
+        .in_data        ({mux_sample_q, mux_sample_i}),
+        .in_valid       (mux_sample_valid),
+        .cfg_decim_rate (cfg_decim_rate),
+        .out_data       (decim_sample_data),
+        .out_valid      (decim_sample_valid),
+        .out_last       (decim_sample_last)
+    );
 
     wire out_overflow;
     wire [31:0] out_drop_count;
@@ -332,9 +347,9 @@ module wifisdr_axis_top (
     wifisdr_axis_out axis_out_inst (
         .clk           (clk_120m),
         .resetn        (~r_rst_120),
-        .in_data       ({mux_sample_q, mux_sample_i}),
-        .in_valid      (mux_sample_valid),
-        .in_last       (mux_sample_last),
+        .in_data       (decim_sample_data),
+        .in_valid      (decim_sample_valid),
+        .in_last       (decim_sample_last),
         .m_axis_tdata  (m_axis_tdata),
         .m_axis_tvalid (m_axis_tvalid),
         .m_axis_tready (m_axis_tready),

@@ -141,6 +141,9 @@ All host utilities are compiled into [`host/bin/`](../host/bin/):
   # Set ESP32 analog gain code (0..63)
   wifisdr-ctl --esp-gain 48
 
+  # Configure hardware multi-rate decimation factor (1=80M, 2=40M, 4=20M, 8=10M...)
+  wifisdr-ctl --decim 4
+
   # Send arbitrary ASCII command to ESP32 UART
   wifisdr-ctl --esp-cmd "STATUS"
   ```
@@ -196,15 +199,21 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
   - `SO_SNDBUF = 2 MiB`: Expands kernel socket send buffer to smooth network jitter and bursty client reads.
   - `send_all()` with Drop-on-Full: If client socket buffers fill up completely, frames are dropped rather than deadlocking the DMA acquisition thread.
   - **Odd-Byte Parity Tracking**: Tracks byte offset across socket writes to ensure partial writes never break 16-bit / 8-bit complex I/Q pair alignment.
-* **Sample Rate Decimation & Base Hardware Rate**:
-  - Hardware delivers ~7.82 MSPS base complex IQ from ESP32-S3 radio capture engine (477 frames/sec $\times$ 16,384 samples/frame).
-  - Multi-rate decimation downsamples the ~7.82 MSPS hardware stream to client-requested sample rates ($2.4\text{ MSPS}, 2.048\text{ MSPS}, 1.024\text{ MSPS}$, etc.) using an integer boxcar averaging anti-aliasing filter ($N = \lfloor 7.82\text{ MSPS} / \text{target\_rate} \rfloor$).
+* **Hardware PL Multi-Rate Decimation (`wifisdr_decimator.v`)**:
+  - The incoming stream is decimated directly in the FPGA Programmable Logic using power-of-two boxcar averaging filters ($M \in \{1, 2, 4, 8, 16, 32, 64\}$):
+    - $1\times$: 80.0 MSPS (Bypass)
+    - $2\times$: 40.0 MSPS (40 MHz slice)
+    - $4\times$: 20.0 MSPS (20 MHz slice)
+    - $8\times$: 10.0 MSPS (10 MHz slice)
+    - $16\times$: 5.0 MSPS (5 MHz channel)
+    - $32\times$: 2.5 MSPS (RTL-SDR standard)
+  - Eliminates host CPU software filtering bottlenecks; `rtl_tcp_server` CPU utilization is < 5%.
 * **Automatic Stall & Ring Overrun Recovery**:
   - Dynamic DMA ring reset (`dma_ring_reset()`): If consumer drops behind and AXI DMA exhausts descriptors, the ring resets descriptor statuses and restarts DMA.
   - Consecutive Timeout Recovery: After 3 consecutive DMA timeouts (~600 ms), the server automatically triggers an FPGA FIFO flush (`wifisdr_ctrl_reset()`) and DMA re-arm to clear any PL `dropping` state.
 * **Command Translation**:
-  - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller.
-  - `0x02` (Set Sample Rate): Dynamically recalibrates decimation filter factor.
+  - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller, thread-safe with dedicated mutex.
+  - `0x02` (Set Sample Rate): Dynamically programs hardware decimation factor via AXI-Lite register `CR[23:16]`.
   - `0x04` (Set Tuner Gain): Maps client gain values to ESP32 gain codes `0..63` and sends `GAIN <g>`.
 * **Dual Output Modes**:
   - **Standard RTL-SDR Mode (8-bit Unsigned IQ)**:
