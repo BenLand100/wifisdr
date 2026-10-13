@@ -72,6 +72,15 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      │
      ▼
   [Step 15] ESP32 2-Bank Live RF Memory Isolation & Host Frequency Debouncer (Completed)
+     │
+     ▼
+  [Step 16] Live Radio Decimation Alignment & Q16 DC Blocker Filter (Completed)
+     │
+     ▼
+  [Step 17] Active Baseband RF Reception, Gain Control & Ultra-Narrow EMA DC Subtraction (Completed)
+     │
+     ▼
+  [Step 18] Hardware Radio Signal Verification Test Suite & Decimation Alignment (Completed)
 ```
 
 ---
@@ -609,7 +618,69 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   - Verified at 1.25 MSPS and 10 MSPS: zero DC spikes across all decimation rates.
   - Verified with `./scripts/test_rtltcp.py -r 2500000 -b 1048576`: 1.00 MB received in 0.18s cleanly.
 
+### Step 17: Active Baseband RF Reception, Gain Control & Ultra-Narrow EMA DC Subtraction
+* **Status**: Completed
+* **Goal**: Fix the waterfall "divot" caused by wideband IIR DC filtering, power up baseband analog receive circuitry (`BB_EN`), and restore live hardware gain control across RF and baseband amplifiers.
+* **Key Tasks**:
+  - Baseband Enable & Analog Power Control:
+    - Diagnosed that `BB_ENABLE_REG` (`0x6002600C`) Bit 1 (`BB_EN`) was cleared during frequency initialization (`& ~2u`), cutting power to baseband mixer/filter circuits and leaving ADC inputs floating.
+    - Fixed in `esp32/main/radio.c` to explicitly assert Bit 1: `REG_WRITE(BB_ENABLE_REG, REG_READ(BB_ENABLE_REG) | 2u)`.
+    - Identified PBUS software lock contention: `radio_set_gain()` failed to release software PBUS ownership before forcing AGC, preventing `PBUS_BB_GAIN_REG` and `PBUS_RF_GAIN_REG` from updating. Fixed by releasing PBUS ownership (`PBUS_CTRL_REG & ~1u`) prior to AGC update.
+    - Updated default boot gain to index 48 (`rf_gain=0x040, bb_gain=0x1D2`).
+  - Waterfall Divot Elimination via Ultra-Narrow EMA DC Subtraction:
+    - Root cause analysis: the previous IIR filter had $f_c \approx 25\text{ kHz}$ (`Shift 4`), notching out a 50 kHz swath across ~40 FFT bins in the waterfall center, creating a prominent divot crater.
+    - Replaced in `host/server/rtl_tcp_server.c` with an ultra-narrow Exponential Moving Average (EMA) DC subtractor ($f_c \approx 12\text{ Hz}$ at 2.5 MSPS, Shift 15, time constant ~13.1 ms):
+      $$dc\_mean\_i \mathrel{+}= ((xi \ll 16) - dc\_mean\_i) \gg 15$$
+      $$yi = xi - ((dc\_mean\_i + 32768) \gg 16)$$
+    - Preserves all legitimate baseband frequencies while subtracting only static carrier / LO DC offset without notching neighboring FFT bins.
+    - Added RTL-TCP command mappings for `case 0x03` (Gain mode) and `case 0x08` (AGC) routing to `GAIN 48`.
+* **Artifacts**:
+  - [`esp32/main/radio.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/radio.c)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`docs/ESP32S3_RADIO_SDR.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32S3_RADIO_SDR.md)
+  - [`docs/LINUX_HOST_AND_STREAMING.md`](file:///home/benland100/Desktop/wifisdr/docs/LINUX_HOST_AND_STREAMING.md)
+* **Verification**:
+  - Rebuilt ESP32 firmware and flashed remotely via `./esp32/flash.sh --remote 115200`.
+  - ESP32 boot status verified: `freq=2439999847 lock=1 gain=48 rf_gain=0x040 bb_gain=0x1D2`.
+  - Cross-compiled `rtl_tcp_server` and deployed to MicroZed.
+  - Verified with `./scripts/test_scroll_debounce.py`: continuous stream at 16.19 MB/s, live Gaussian RF noise statistics ($I_{\text{std}} = 34.86, Q_{\text{std}} = 50.01$).
+
 ---
+
+### Step 18: Hardware Radio Signal Verification Test Suite & Decimation Alignment
+* **Status**: Completed
+* **Goal**: Provide a hardware verification test suite (`wifisdr-rf-test`) runnable directly on the MicroZed to validate each stage of the RF signal pipeline from the ESP32 front-end through PL deserialization to DDR3 DMA buffers, and ensure proper sample rate decimation mapping.
+* **Key Tasks**:
+  - Sample Rate Decimation Correction:
+    - Updated `WIFISDR_RADIO_BASE_RATE_HZ` in `host/server/rtl_tcp_server.c` to `80000000ULL` (80.0 MSPS) matching the input pacing into `wifisdr_decimator.v`.
+    - Client requesting 2.5 MSPS now correctly configures 32x PL hardware decimation ($80 / 32 = 2.5\text{ MSPS}$), streaming exact 5.0 MB/s over TCP and eliminating SDR++ buffer overruns and audio stuttering.
+  - Radio Descriptor Layout Bank Alignment:
+    - Diagnosed that in 2-bank mode, passing physical buffer bank index `b` (0 or 1) caused `link_lane.v` to reject units with odd sequence numbers when `b != (sequence & 3)`.
+    - Fixed `prepare_descriptor` in `esp32/main/capture.c` to encode `sequence & 3` into `layout[29:28]`, completely eliminating link framing errors (`L0 Framing=0, L1 Framing=0`).
+  - Standalone Verification Test Suite (`host/cli/wifisdr_rf_test.c`):
+    - **Test 1 (Physical Bus & Framing)**: Streams framed SIMD ramp mode (`TEST_BUS 4`) across the 16-bit parallel bus, checking that 50 DMA frames are acquired with 0 framing errors.
+    - **Test 2 (Synthesizer & RF PLL Lock Window)**: Steps through 1900 MHz (5/6 mode), 2412, 2437, 2462, 2484 MHz (normal mode), verifying PLL lock and calibration window width $\ge 8$ codes.
+    - **Test 3 (Analog Front-End Gain Response)**: Sweeps gain codes 10, 25, 40, 55, verifying monotonic gain staging and RMS scaling.
+    - **Test 4 (Live RF Noise & Over-the-Air Signal)**: Acquires 20 frames at 2.5 MSPS, verifying healthy Gaussian noise variance ($I_{\text{std}} \approx 295, Q_{\text{std}} \approx 295$) and negligible repeated sample pairs ($< 0.1\%$).
+* **Artifacts**:
+  - [`host/cli/wifisdr_rf_test.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_rf_test.c)
+  - [`host/Makefile`](file:///home/benland100/Desktop/wifisdr/host/Makefile)
+  - [`esp32/main/capture.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/capture.c)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`docs/SCRIPTS_AND_TOOLING.md`](file:///home/benland100/Desktop/wifisdr/docs/SCRIPTS_AND_TOOLING.md)
+* **Verification**:
+  - Firmware flashed remotely via `./esp32/flash.sh --remote 115200`.
+  - Binary `wifisdr-rf-test` built via `./scripts/build_host.sh` and deployed to MicroZed.
+  - Full test suite executed on MicroZed:
+    - Test 1 (Bus & Framing): `[PASS]` (50/50 frames, 0 framing errors)
+    - Test 2 (Synthesizer Sweep): `[PASS]` (100% lock, 10–11 code window width across all 5 channels)
+    - Test 3 (Gain Scaling): `[PASS]` (Monotonic RMS scaling across 10..55)
+    - Test 4 (Live RF Signal): `[PASS]` (327,680 samples, $I_{\text{std}} = 295.6$, $Q_{\text{std}} = 294.6$, 0.02% stuck pairs)
+    - Overall Radio Health Status: **`[VERIFIED]`**.
+
+---
+
+
 
 ## Risk & Mitigation Matrix
 

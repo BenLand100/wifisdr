@@ -11,8 +11,17 @@ import subprocess
 import re
 
 def send_esp_cmd(cmd):
-    res = subprocess.run(["./scripts/esp_ctl.py", "raw", cmd],
-                         capture_output=True, text=True, timeout=2.0)
+    # Try local USB serial first if available
+    try:
+        res = subprocess.run(["./scripts/esp_ctl.py", "raw", cmd],
+                             capture_output=True, text=True, timeout=1.0)
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except Exception:
+        pass
+    # Fallback to MicroZed UART link (/dev/ttyPS1) via zed_run.py
+    res = subprocess.run(["./scripts/zed_run.py", f"wifisdr-ctl --esp-cmd '{cmd}'"],
+                         capture_output=True, text=True, timeout=5.0)
     return res.stdout.strip()
 
 def read_zed_pins():

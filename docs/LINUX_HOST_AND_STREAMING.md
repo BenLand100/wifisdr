@@ -209,12 +209,13 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
     - $64\times$: 312.5 kSPS
   - In test generator mode, base clock is 80.0 MSPS.
   - Decimation is performed entirely in PL gateware, keeping CPU utilization under 5%.
-* **Real-Time Q16 Fixed-Point DC Blocker Filter**:
-  - Direct-conversion zero-IF mixing generates an unavoidable DC bias and $1/f$ flicker hump centered at 0 Hz.
-  - `rtl_tcp_server` implements a real-time single-pole IIR high-pass filter with 16-bit fractional precision state (`Q16`):
-    $$acc[n] = ((x[n] - x[n-1]) \ll 16) + acc[n-1] - (acc[n-1] \gg 4)$$
-    $$y[n] = (acc[n] + 32768) \gg 16$$
-  - Eliminates truncation deadbands and limit cycles, driving the DC center bin below the average RF noise floor (-3.8 dB prominence) and removing the waterfall center carrier spike.
+* **Real-Time Ultra-Narrow Exponential Moving Average (EMA) DC Subtractor**:
+  - Direct-conversion zero-IF mixing generates an unavoidable static carrier LO leakage bias centered at 0 Hz.
+  - Previous IIR high-pass filters ($f_c \ge 10\text{ kHz}$) notched out too wide a frequency swath (~40 FFT bins), creating a visible "divot" crater in SDR waterfalls.
+  - `rtl_tcp_server` implements an ultra-narrow Exponential Moving Average (EMA) DC subtractor ($f_c \approx 12\text{ Hz}$ at 2.5 MSPS, Shift 15, time constant ~13.1 ms):
+    $$dc\_mean\_i \mathrel{+}= ((xi \ll 16) - dc\_mean\_i) \gg 15$$
+    $$yi = xi - ((dc\_mean\_i + 32768) \gg 16)$$
+  - Dynamically computes and subtracts the exact running DC scalar offset without notching any adjacent baseband frequencies, delivering a flat waterfall noise floor without either a DC spike or a center divot crater.
 * **Stall & Ring Overrun Recovery**:
   - Dynamic DMA ring reset (`dma_ring_reset()`): If consumer drops behind and AXI DMA exhausts descriptors, the ring resets descriptor statuses and restarts DMA.
   - Consecutive Timeout Recovery: After 10 consecutive DMA timeouts (1000 ms), the server triggers an FPGA FIFO flush (`wifisdr_ctrl_reset()`) and DMA re-arm to clear any PL stall.

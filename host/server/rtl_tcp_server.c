@@ -21,7 +21,7 @@
 #define RTL_TCP_DEFAULT_PORT 1234
 #define RTL_TCP_MAGIC        0x304C5452 /* "RTL0" */
 #define RTLSDR_TUNER_R820T   5
-#define WIFISDR_RADIO_BASE_RATE_HZ 20000000ULL
+#define WIFISDR_RADIO_BASE_RATE_HZ 80000000ULL
 
 
 typedef struct __attribute__((packed)) {
@@ -200,6 +200,9 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
             break;
         case 0x03: /* Set Gain Mode */
             printf("[rtl_tcp] Set gain mode: %u (%s)\n", param, param ? "Manual" : "Auto");
+            if (param == 0) {
+                send_esp32_cmd(ctx, "GAIN 48");
+            }
             break;
         case 0x04: /* Set Tuner Gain (tenth-dB) */
             ctx->current_gain_tenth_db = (int)param;
@@ -215,6 +218,9 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
             break;
         case 0x08: /* Set AGC Mode */
             printf("[rtl_tcp] Set AGC mode: %u\n", param);
+            if (param != 0) {
+                send_esp32_cmd(ctx, "GAIN 48");
+            }
             break;
         default:
             printf("[rtl_tcp] Unhandled command: 0x%02X, param: 0x%08X\n", cmd, param);
@@ -299,9 +305,10 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
         return;
     }
 
-    /* Start ESP32 radio streaming */
+    /* Start ESP32 radio streaming and set default reception gain */
     printf("[rtl_tcp] Streaming IQ samples to client...\n");
     send_esp32_cmd(ctx, "START");
+    send_esp32_cmd(ctx, "GAIN 48");
 
     /* Start client command receiver thread */
     pthread_t cmd_th;
@@ -324,11 +331,9 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     uint64_t dma_timeouts = 0;
     int consecutive_timeouts = 0;
 
-    /* DC blocker filter states (I and Q channels) with Q16 fractional precision */
-    int64_t dc_acc_i = 0;
-    int32_t dc_prev_xi = 0;
-    int64_t dc_acc_q = 0;
-    int32_t dc_prev_xq = 0;
+    /* DC offset tracking running average (fc ~ 12 Hz at 2.5 MSPS) */
+    int64_t dc_mean_i = 0;
+    int64_t dc_mean_q = 0;
 
     while (g_running && carg->client_active) {
         const uint8_t *buf = NULL;
@@ -396,21 +401,24 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
                 if (num_s > max_samples) num_s = max_samples;
                 num_s &= ~1UL; /* Ensure pairs of I and Q */
 
+                if (pkts_sent == 5) {
+                    printf("[diag raw s16] s[0..7]: %d, %d, %d, %d, %d, %d, %d, %d\n",
+                           s16[0], s16[1], s16[2], s16[3], s16[4], s16[5], s16[6], s16[7]);
+                }
                 for (size_t s = 0; s < num_s; s += 2) {
                     int32_t xi = s16[s];
                     int32_t xq = s16[s + 1];
 
-                    /* Single-pole IIR DC blocker filter in Q16 fixed-point (Shift 4, fc ~ 24.9 kHz at 2.5 MSPS):
-                     * acc[n] = ((x[n] - x[n-1]) << 16) + acc[n-1] - (acc[n-1] >> 4)
-                     * y[n] = (acc[n] + 32768) >> 16
+                    /* Ultra-narrow Exponential Moving Average (EMA) DC subtractor:
+                     * fc ~ 12 Hz at 2.5 MSPS (Shift 15, time constant ~ 13.1 ms).
+                     * Subtracts only true static carrier / LO DC offset without notching
+                     * out baseband spectrum or creating a divot in neighboring FFT bins.
                      */
-                    dc_acc_i += ((int64_t)(xi - dc_prev_xi) << 16) - (dc_acc_i >> 4);
-                    dc_prev_xi = xi;
-                    int32_t yi = (int32_t)((dc_acc_i + 32768) >> 16);
+                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 15;
+                    int32_t yi = xi - (int32_t)((dc_mean_i + 32768) >> 16);
 
-                    dc_acc_q += ((int64_t)(xq - dc_prev_xq) << 16) - (dc_acc_q >> 4);
-                    dc_prev_xq = xq;
-                    int32_t yq = (int32_t)((dc_acc_q + 32768) >> 16);
+                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 15;
+                    int32_t yq = xq - (int32_t)((dc_mean_q + 32768) >> 16);
 
                     int vi = ((yi + 2) >> 2) + 128;
                     if (vi < 0) vi = 0; else if (vi > 255) vi = 255;

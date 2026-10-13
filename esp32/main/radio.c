@@ -43,7 +43,7 @@ static radio_status_t s_radio_status = {
     .cap_max = 0,
     .cap_width = 0,
     .is_locked = false,
-    .gain_index = 24,
+    .gain_index = 48,
     .rf_gain = 0,
     .bb_gain = 0
 };
@@ -252,7 +252,7 @@ bool radio_set_frequency(uint32_t freq_hz)
 
     REG_WRITE(PBUS_MODE_REG, REG_READ(PBUS_MODE_REG) & ~0x08000000u);
     REG_WRITE(PBUS_CTRL_REG, REG_READ(PBUS_CTRL_REG) | 1u);
-    REG_WRITE(BB_ENABLE_REG, REG_READ(BB_ENABLE_REG) & ~2u);
+    REG_WRITE(BB_ENABLE_REG, REG_READ(BB_ENABLE_REG) | 2u);
 
     /* Write PBUS receive-only power stages */
     pbus_write(4, 1, 0);
@@ -287,6 +287,9 @@ void radio_set_gain(uint8_t gain_code)
 {
     s_radio_status.gain_index = (gain_code > 63) ? 63 : gain_code;
 
+    /* Temporarily release PBUS software control so AGC can update hardware registers */
+    REG_WRITE(PBUS_CTRL_REG, REG_READ(PBUS_CTRL_REG) & ~1u);
+
     /* Re-force AGC with new gain code */
     REG_WRITE(AGC_GAIN_FORCE_REG, (REG_READ(AGC_GAIN_FORCE_REG) & 0x007FFFFFu) |
                                   ((uint32_t)s_radio_status.gain_index << 24) | 0x00800000u);
@@ -295,6 +298,11 @@ void radio_set_gain(uint8_t gain_code)
 
     unsigned bb = (REG_READ(PBUS_BB_GAIN_REG) >> 9) & 511u;
     unsigned rf = (REG_READ(PBUS_RF_GAIN_REG) >> 18) & 511u;
+
+    /* Retake PBUS software control and ensure baseband is enabled */
+    REG_WRITE(PBUS_MODE_REG, REG_READ(PBUS_MODE_REG) & ~0x08000000u);
+    REG_WRITE(PBUS_CTRL_REG, REG_READ(PBUS_CTRL_REG) | 1u);
+    REG_WRITE(BB_ENABLE_REG, REG_READ(BB_ENABLE_REG) | 2u);
 
     pbus_write(1, 2, rf);
     pbus_write(0, 1, bb);

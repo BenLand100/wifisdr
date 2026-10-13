@@ -1,248 +1,315 @@
-# ESP32-S3 Radio SDR Architecture & Internals
+# ESP32-S3 Undocumented Radio & SDR Architecture Reference
 
-This document records the technical findings, reverse-engineered behaviors, and timing constraints discovered regarding using the ESP32-S3 as an 80 MSPS Software-Defined Radio (SDR) front-end.
-
----
-
-## 1. Undocumented Baseband I/Q Dump Engine
-
-The ESP32-S3 contains an undocumented hardware diagnostic/debug engine in its Wi-Fi/Bluetooth modem that can bypass standard MAC and baseband processing to dump raw ADC samples directly into internal SRAM.
-
-* **Sample Format**: Signed 10-bit In-phase (I) and 10-bit Quadrature (Q) pairs.
-* **Sample Rates**:
-  * **80 MSPS**: Full baseband sampling rate (80 million complex IQ pairs/sec), providing ~80 MHz of instantaneous RF span.
-  * **16 MSPS**: Decimated mode (16 million complex IQ pairs/sec).
-* **Native Word Layout**:
-  The dump engine writes each sample pair as a 32-bit word into SRAM:
-  * Bits `[9:0]`: 10-bit signed I (two's complement)
-  * Bits `[19:10]`: 10-bit signed Q (two's complement)
-  * Bits `[31:20]`: Unused (padding)
-* **Raw Inflow Throughput**:
-  At 80 MSPS with 4 bytes per pair, raw data pours into SRAM at **320 MB/s**.
-* **Undocumented Hardware Registers**:
-  * `DUMP_CTRL_REG` (`0x60033D5C`): Bit 31 enables capture run (`DUMP_CTRL_RUN`), bits 0..15 set ring length (16,384 pairs). Bit 16 enables 16 MSPS mode (`0x00010000`).
-  * `DUMP_WRITE_INDEX_REG` (`0x60033D60`): Read-only current write index within the active bank ring.
-  * `DUMP_CONFIG_REG` (`0x60033D90`): Dump config (`0x000C2040` for IQ).
-  * `DUMP_BANK_SELECT_REG` (`0x600C101C`): Bits 0..3 route the hardware dump engine to physical SRAM bank 0..3.
-  * SRAM Base: `0x3FCB0000` (Bank 0), `0x3FCC0000` (Bank 1), `0x3FCD0000` (Bank 2), `0x3FCE0000` (Bank 3). Each bank is 64 KiB (16,384 words).
-
+This document serves as the comprehensive, authoritative technical reference for the **undocumented radio capabilities, internal hardware registers, receive (RX) and transmit (TX) mechanisms, diagnostic test modes, and silicon quirks** of the Espressif **ESP32-S3** microcontroller as utilized in the WiFiSDR platform and broader SDR reverse-engineering community.
 
 ---
 
-## 2. RF Front-End & Frequency Tuning
+## 1. Executive Architectural Summary
 
-* **Frequency Band**: Native 2.4 GHz ISM band (channels 1–14).
-* **Extended Tuning Range (1.84 GHz – 2.79 GHz)**:
-  * The RF PLL uses an LC VCO with a 512-step switched capacitor bank.
-  * Tuning involves writing the frequency divisor word, sweeping the 512 capacitor codes, and centering on the longest range where the PLL lock detector stays asserted.
-  * By enabling an undocumented **5/6 LO conversion mode**, the lower frequency reach extends down to ~1.84 GHz (covering 13 cm amateur radio, DECT, and PCS bands).
-* **Center Frequency**: Nominal LO at 2440 MHz gives an instantaneous RF span from 2400 MHz to 2480 MHz.
-* **RF Sign Convention**: Raw ESP downconversion convention is `LO - RF` for `I + jQ`.
+Standard Espressif documentation presents the ESP32-S3 as a dual-core Xtensa LX7 microcontroller with fixed-function IEEE 802.11b/g/n Wi-Fi and Bluetooth 5 (LE) baseband modems. In this standard mode, application software only accesses high-level MAC-layer frames or 802.11 Channel State Information (CSI).
 
----
-
-## 3. Two-Bank Rotating SRAM Buffer & Alternating Lane Ping-Pong
-
-At 320 MB/s inflow, CPU cores cannot process samples in-place without collision. The acquisition architecture uses **two alternating 64 KiB SRAM buffers** (16,384 sample pairs per bank):
-
-* **Bank 0 (`0x3FCB0000`)**: Serviced exclusively by **Core 0** (transmitted over **Lane 0** as Even sequence numbers).
-* **Bank 1 (`0x3FCC0000`)**: Serviced exclusively by **Core 1** (transmitted over **Lane 1** as Odd sequence numbers).
-* **Alternating Time-Slice (Ping-Pong)**:
-  * When Bank 0 fills (15,360 samples = 192 µs), the ADC dump engine switches to Bank 1 via `DUMP_BANK_SELECT_REG`.
-  * Core 0 transmits Bank 0 on Lane 0 (~364 µs). Meanwhile, Bank 1 is filling up.
-  * When Bank 1 fills (192 µs later), Core 1 switches the ADC dump engine back to Bank 0 and transmits Bank 1 on Lane 1.
-  * While Core 1 transmits on Lane 1, **Core 0 has finished transmitting Unit 0** (364 µs < 384 µs), giving it idle slack time to service UART commands, poll status, and prepare for the next unit without stalling.
-  * **Inter-Lane Rendezvous (`lane_auth`)**: Sequence order is strictly enforced via shared atomic sequence authorization (`s_ring.lane_auth[lane]`), ensuring synchronized, gapless transmission.
+However, built into the silicon is an extensive **undocumented hardware test, calibration, and diagnostic subsystem** (historically utilized by factory test routines in `librftest.a` and uncovered by the SDR community in projects like `eSpDR`, `ESP-SDR` / `ESPARGOS`, and `esp32-sdr-trx`). This subsystem permits:
+1. **Raw Baseband ADC Dumping (RX)**: Direct memory-mapped access to digitize raw 10-bit signed complex In-phase (I) and Quadrature (Q) samples straight from the RF front-end into internal SRAM at up to **80 MSPS** (320 MB/s), completely bypassing the Wi-Fi/BT demodulator.
+2. **Wideband RF Synthesizer Tuning**: Continuous Local Oscillator (LO) tuning across **1.84 GHz to 2.79 GHz** (far exceeding standard 2.412–2.484 GHz channels 1–14) utilizing a 24-bit Fractional-N Sigma-Delta Modulator (SDM) and an undocumented 5/6 LO conversion divider.
+3. **Direct Hardware Gain Staging**: Direct register control over RF Low-Noise Amplifiers (LNA), Baseband Programmable Gain Amplifiers (PGA/VGA), and analog RC channel-select filters via the internal Packet/Peripheral Bus (`PBUS`).
+4. **Transmit (TX) & Test Signal Capabilities**: Silicon capabilities for generating unmodulated continuous-wave (CW) test carriers, high-speed polar modulation (NFM, USB/LSB, digital modes), and cycle-accurate SIMD parallel streaming over dedicated GPIO lines (`wur.gpio_out`).
+5. **Integrated Diagnostic Modes**: Built-in firmware and gateware pattern generators (monotonic counters, quadrature DDS tones, Galois LFSR PRBS noise, and walking-one pin continuity).
 
 ---
 
-## 4. Bare-Metal Transmit Kernel & `wur.gpio_out`
+## 2. Undocumented Baseband I/Q Dump Engine (RX)
 
-Standard memory-mapped GPIO access (`GPIO.out_w1ts`, `GPIO.out_w1tc`) takes multiple APB cycles and suffers bus arbitration jitter. To achieve the required output rate, the firmware runs bare-metal assembly loops on both Xtensa LX7 cores at 240 MHz:
+### 2.1 Hardware Architecture & Data Flow
+The ESP32-S3 Wi-Fi receiver contains two high-speed flash ADCs digitizing the analog I and Q baseband signals. In normal operation, these ADCs feed the OFDM/DSSS demodulator pipeline. In diagnostic dump mode, the demodulator is bypassed and a dedicated hardware DMA-like ring writer writes raw samples directly into designated physical SRAM banks.
 
-* **Dedicated GPIO Instructions**:
-  The Xtensa instruction `wur.gpio_out` (Write User Register: GPIO_OUT) writes a register directly to the CPU's dedicated GPIO output lines in a single processor cycle.
-* **16-bit Parallel Bus (Two Alternating 8-bit Lanes)**:
-  * **Core 0** drives 8 pins (Lane 0): GPIO `4, 5, 6, 7, 15, 16, 17, 18`
-  * **Core 1** drives 8 pins (Lane 1): GPIO `3, 46, 9, 10, 11, 12, 13, 14`
-* **SIMD Bit Packing (16 Pairs into 40 Bytes)**:
-  * Unpacked 32-bit format (10-bit I, 10-bit Q) at 80 MSPS is 320 MB/s.
-  * An optimized assembly routine uses Xtensa LX7 128-bit PIE (SIMD) vector instructions (`ee.vld.128`) and hardware zero-overhead loops (`wsr.lcount`) to pack 16 IQ pairs into 40 bytes (32 bytes low-order 16 bits + 8 bytes high nibbles).
-  * Payload bandwidth is reduced to **200 MB/s**.
-* **120 MHz Byte Rate & Cadence**:
-  * 40 bytes are emitted in **91 CPU cycles** per lane ($2 \times 240\text{ MHz} \times 40 / 91 \approx 211\text{ MB/s}$).
-  * Every byte is held for **2 CPU cycles** ($240\text{ MHz} / 2 = 120\text{ MHz}$).
-  * The ~11 MB/s positive margin over the 200 MB/s payload absorbs markers, headers, trailers, and bank transitions.
+```
+       +─────────────────────────────────────────────────────────────+
+       |                  ESP32-S3 Direct-Conversion RF              |
+       |                                                             |
+Ant ──►│ LNA ──► Mixer ──► 40MHz RC LPF ──► 10-bit Flash ADC (I) ───┐│
+       │           ▲                                                ││
+       │      RFPLL LO                                              ▼▼
+       │           ▼                                        [Hardware Dump Engine]
+       │ LNA ──► Mixer ──► 40MHz RC LPF ──► 10-bit Flash ADC (Q) ───┘│
+       +─────────────────────────────────────────────────────────────+
+                                       │ (Writes 32-bit words @ 80 MSPS = 320 MB/s)
+                                       ▼
+                       +───────────────────────────────+
+                       | Internal SRAM Capture Buffers |
+                       | Bank 0: 0x3FCB0000 (Core 0)   |
+                       | Bank 1: 0x3FCC0000 (Core 1)   |
+                       +───────────────────────────────+
+```
 
+### 2.2 Native Word Layout
+The dump engine writes each sample pair as a 32-bit little-endian word into SRAM:
+* **Bits `[9:0]`**: 10-bit signed In-Phase sample ($I$), two's complement ($\text{Range: } -512 \dots +511$).
+* **Bits `[19:10]`**: 10-bit signed Quadrature sample ($Q$), two's complement ($\text{Range: } -512 \dots +511$).
+* **Bits `[31:20]`**: Unused / padding (reads as `0x000` or AGC state metadata depending on `DUMP_CONFIG_REG`).
+
+### 2.3 Sampling Rates
+* **80 MSPS (Full Rate)**: Default baseband sampling rate (80,000,000 complex pairs/sec), yielding an instantaneous Nyquist RF bandwidth of **80 MHz**. Inflow throughput is $80\text{ M} \times 4\text{ B} = \mathbf{320\text{ MB/s}}$.
+* **16 MSPS (Decimated Mode)**: Low-power decimated mode enabled via `DUMP_CTRL_16MSPS` (`0x00010000`). Inflow throughput is $16\text{ M} \times 4\text{ B} = \mathbf{64\text{ MB/s}}$.
+* **Wi-Fi Modem Base Clock Note**: The Wi-Fi MAC sample dump engine inflow clock operates at either 80 MSPS or 20 MSPS depending on whether the 40 MHz channel filter and high-speed dump clock bit are selected in modem configuration.
+
+### 2.4 Undocumented Dump Hardware Registers
+The capture engine is controlled through a cluster of undocumented registers mapped into the system and Wi-Fi modem spaces:
+
+| Register Macro | Physical Address | Bitfield Definition & Operational Role |
+|---|---|---|
+| `DUMP_CTRL_REG` | `0x60033D5C` | **Main Capture Control Register**<br>• Bit 31 (`0x80000000`, `DUMP_CTRL_RUN`): Master capture enable (`1` = active dump, `0` = stop).<br>• Bit 17 (`0x00020000`): Circular ring buffer mode (`1` = continuous circular wrap).<br>• Bit 16 (`0x00010000`): Decimation selector (`1` = 16 MSPS, `0` = 80 MSPS).<br>• Bit 14 (`0x00004000`): IQ input source selector (`0` = direct ADC).<br>• Bits `[13:0]`: Ring buffer length in sample pairs (`16384` pairs = `0x4000`).<br>*Canonical value: `0x00024000` (standby) / `0x80024000` (running).* |
+| `DUMP_WRITE_INDEX_REG` | `0x60033D60` | **Hardware Write Pointer (Read-Only)**<br>• Bits `[13:0]`: Current write offset ($0 \dots 16383$) within the currently selected SRAM bank. Increments continuously as samples are written by the ADC. |
+| `DUMP_CONFIG_REG` | `0x60033D90` | **Data Formatting & Routing Configuration**<br>• Value `0x000C2040`: Direct raw I/Q routing mode without AGC tagging. |
+| `DUMP_BANK_SELECT_REG` | `0x600C101C` | **Physical SRAM Destination Bank Selector**<br>• Bits `[3:0]`: One-hot bank routing selector.<br>  - `0x1` (`1u << 0`): Route samples to physical Bank 0 (`0x3FCB0000`).<br>  - `0x2` (`1u << 1`): Route samples to physical Bank 1 (`0x3FCC0000`).<br>  - `0x4` (`1u << 2`): Route samples to physical Bank 2 (`0x3FCD0000`) *(Warning: Overlaps FreeRTOS Heap!)*.<br>  - `0x8` (`1u << 3`): Route samples to physical Bank 3 (`0x3FCE0000`) *(Warning: Overlaps ROM Data!)*. |
 
 ---
 
-## 5. Forwarded Hardware Clock (GPIO 41)
+## 3. RF Synthesizer & Wideband Tuning (1.84 GHz – 2.79 GHz)
 
-Because the ESP32 CPU is 100% busy in the transmit loop and bit-banging an additional clock pin would consume CPU cycles and induce jitter:
-* The ESP32-S3's **I2S peripheral** is configured in master clock output mode to generate a continuous **20.000 MHz clock on GPIO 41**.
-* This clock is locked to the ESP's main crystal oscillator.
-* The receiving FPGA multiplies this 20 MHz reference clock via an internal MMCM/PLL to synchronize its 240 MHz sampler directly with the ESP's instruction execution timing.
+### 3.1 RF PLL Architecture
+The ESP32-S3 RF synthesizer is an integrated LC Voltage-Controlled Oscillator (VCO) driven by a Fractional-N Phase-Locked Loop with a 24-bit Sigma-Delta Modulator (SDM) referenced to the external 40.000 MHz crystal oscillator:
+
+$$\text{Carrier Frequency } f_{\text{LO}} = \text{step\_hz} \times \left(32 + \frac{\text{sdm\_val}}{65536}\right)$$
+
+### 3.2 Dual Tuning Modes: Normal vs. 5/6 LO Mode
+Standard Wi-Fi firmware only operates the PLL in Normal Mode with $\text{step\_hz} = 30\text{ MHz}$. However, internal clock generator block `I2C_CKGEN` (`0x65`) contains an undocumented divider bit that switches the feedback prescaler to 5/6 mode:
+
+```
+  Frequency Range           LO Mode        Step Size (step_hz)    CKGEN 0x65 Reg 0 Bit 4
+  ──────────────────────    ───────────    ───────────────────    ──────────────────────
+  2210 MHz – 2790 MHz       Normal Mode    30,000,000 Hz          0 (Bit 4 cleared)
+  1841 MHz – 2209 MHz       5/6 LO Mode    25,000,000 Hz          1 (Bit 4 asserted, 0x10)
+```
+
+By asserting this 5/6 LO conversion bit, the operational frequency reaches down into the **13 cm amateur radio band (2.3–2.45 GHz)**, DECT (1.9 GHz), and PCS/cellular bands (1.85–1.99 GHz).
+
+### 3.3 Synthesizer Math & Register Programming Sequence
+To tune to target frequency $f_{\text{target}}$:
+1. **Determine Mode**:
+   - If $f_{\text{target}} < 2,210,000,000\text{ Hz}$, select `RADIO_LO_5_6THS` ($\text{step\_hz} = 25\text{ MHz}$).
+   - Else, select `RADIO_LO_NORMAL` ($\text{step\_hz} = 30\text{ MHz}$).
+2. **Compute Fractional Words**:
+   $$\text{scaled} = \left\lfloor\frac{f_{\text{target}} \times 65536 + \text{step\_hz}/2}{\text{step\_hz}}\right\rfloor$$
+   $$\text{sdm\_val} = \text{scaled} - (32 \times 65536)$$
+   $$\text{effective\_lo} = \left\lfloor\frac{\text{step\_hz} \times \text{scaled} + 32768}{65536}\right\rfloor$$
+3. **Write SDM Registers (`I2C_SDM` `0x63`)**:
+   - Write register `0 = 0x07`
+   - Write register `3 = (sdm_val >> 16) & 0xFF`
+   - Write register `4 = (sdm_val >> 8) & 0xFF`
+   - Write register `5 = sdm_val & 0xFF`
+   - Write register `0 = 0x17` (Latches new SDM word)
+4. **Trigger PLL Calibration (`I2C_RFPLL` `0x62`)**:
+   - Acquire software owner in `RFPLL_OWNER_REG` (`0x6000E0C4`, bit 25 = 1).
+   - Toggle calibration: `I2C_RFPLL` reg `0 = 0x40`, then `0x20`.
+   - Poll `I2C_RFPLL` reg `7` bit 1 until calibrated (typically $< 100\text{ }\mu\text{s}$).
+
+### 3.4 Switched Capacitor Trim Bank & Calibration Sweep
+The integrated LC tank VCO uses a 9-bit binary-weighted capacitor trim bank ($0 \dots 511$, where code 0 has minimum capacitance / highest frequency and code 511 has maximum capacitance / lowest frequency).
+
+* **Why an Exhaustive Sweep is Required**: Because process, voltage, and temperature (PVT) variations cause the VCO inductor and varactor characteristics to shift across wide frequency spans, closed-form formulas cannot predict the exact lock capacitor.
+* **Algorithm**:
+  1. Force manual capacitor mode: `analog_write_bits(I2C_RFPLL, 11, 0x40, 0x40)`.
+  2. Sweep codes $0 \dots 511$. For each code:
+     - Write bits `[7:0]` to `I2C_RFPLL` reg 1.
+     - Write bit `[8]` to `I2C_RFPLL` reg 2 (bit 4).
+     - Wait $20\text{ }\mu\text{s}$ for analog settling.
+     - Read lock detector: `((analog_read(I2C_RFPLL, 12) >> 2) & 3) == 0`.
+  3. Track all contiguous intervals where lock detector stays asserted.
+  4. Program operational capacitor code to the **exact median** of the widest contiguous lock interval:
+     $$\text{cap\_code} = \text{best\_start} + \left\lfloor\frac{\text{best\_length} - 1}{2}\right\rfloor$$
+
+#### Measured Silicon Lock Windows (ESP32-S3 on MBCC-BK0)
+| Target Frequency | LO Mode | Median Cap Code | Contiguous Lock Window | Window Width |
+|---|---|---|---|---|
+| **1850 MHz** | 5/6 LO | 368 | 363 .. 373 | 11 codes |
+| **1900 MHz** | 5/6 LO | 314 | 310 .. 319 | 10 codes |
+| **2000 MHz** | 5/6 LO | 220 | 215 .. 225 | 11 codes |
+| **2412 MHz** (Ch 1) | Normal | 211 | 206 .. 216 | 11 codes |
+| **2437 MHz** (Ch 6) | Normal | 194 | 190 .. 198 | 9 codes |
+| **2440 MHz** (Nominal)| Normal | 191 | 187 .. 196 | 10 codes |
+| **2484 MHz** (Ch 14)| Normal | 162 | 157 .. 167 | 11 codes |
+| **2600 MHz** | Normal | 90 | 86 .. 95 | 10 codes |
+| **2700 MHz** | Normal | 36 | 31 .. 41 | 11 codes |
 
 ---
 
-## 6. SRAM Bank Contention & Memory Placement
+## 4. Analog Front-End Gain Staging, Filtering & Baseband Power
 
-During testing, memory corruption and bus stalls occurred when both cores or peripherals accessed conflicting internal SRAM memory banks.
+The ESP32-S3 RF front-end features multi-stage programmable gain controlled via internal registers and the Peripheral Bus (`PBUS`):
 
+```
+Antenna ──► RF LNA (0x140) ──► Mixer ──► BB LPF (40MHz) ──► BB VGA (0x1F8) ──► Flash ADC
+              ▲                                               ▲
+              │                 PBUS Software Override        │
+              └────────────── pbus_write(1, 2, rf) ───────────┘
+                              pbus_write(0, 1, bb)
+```
+
+### 4.1 Baseband Enable (`BB_EN`) & Power Rail Safety
+* **Register**: `BB_ENABLE_REG` (`0x6002600C`).
+* **Bit 1 (`BB_EN`)**: Active-high Baseband Power Enable.
+  > [!CAUTION]
+  > **Floating ADC Trap**: If Bit 1 of `BB_ENABLE_REG` is cleared (`& ~2u`), baseband receive mixers and active low-pass filters are completely powered off. The ADCs continue to sample, but their inputs float, digitizing internal 240 MHz digital clock crosstalk, CPU switching noise, and DC rail hash (the "artifacts on the waterfall").
+  > **Invariant**: Bit 1 **must** be explicitly asserted (`| 2u`) during radio initialization and after all frequency retuning events.
+* **Bits `[3:2]`**: Baseband filter width (`0x4` = 40 MHz channel bandwidth).
+* **Bit 28**: MAC baseband clock gate enable (`0x10000000`).
+
+### 4.2 Analog Channel Width & RC Low-Pass Filter
+* **`FE_WIDTH_REG` (`0x60006100`)**: Bits `[21:16]` set analog channel filter bandwidth. Configured with `0x00120000` to select 40 MHz wideband reception.
+* **`I2C_BB_FILTER` (`0x67`)**: Internal analog active RC filter blocks. Writing `0` to registers 6 and 7 configures maximum analog corner bandwidth (40 MHz baseband).
+
+### 4.3 PBUS Software Override & Manual Gain Staging
+Automatic Gain Control (AGC) in Wi-Fi mode rapidly hunts for packet preambles, causing chaotic gain jumping in SDR applications. To lock gain:
+1. **Disable Wi-Fi AGC**:
+   - `AGC_CTRL_REG` (`0x6001C01C`): Set bits `[22:16]` to `0x7F`.
+   - `AGC_DISABLE_REG` (`0x6001C034`): Assert bit 7 (`0x80`).
+   - `AGC_RX_FORCE_REG` (`0x6001C080`): Assert bit 0 (`0x01`).
+2. **PBUS Ownership Release Trap**:
+   - `PBUS_CTRL_REG` (`0x60006104`) bit 0 controls PBUS mastership: `0` = Hardware AGC ownership, `1` = Software manual ownership.
+   - If software permanently asserts bit 0, hardware AGC cannot translate gain indices into hardware registers.
+   - **Correct Procedure**:
+     1. Release PBUS: `REG_WRITE(PBUS_CTRL_REG, REG_READ(PBUS_CTRL_REG) & ~1u)`.
+     2. Write target gain index ($0 \dots 63$) to `AGC_GAIN_FORCE_REG` (`0x6001C02C`, bits `[30:24]`, assert bit 23).
+     3. Force status update: `REG_WRITE(PBUS_STATUS_REG, REG_READ(PBUS_STATUS_REG) | 0xC000u)`.
+     4. Wait $100\text{ }\mu\text{s}$ for analog bias to settle.
+     5. Read back calibrated codes: `bb = (REG_READ(PBUS_BB_GAIN_REG) >> 9) & 0x1FF`, `rf = (REG_READ(PBUS_RF_GAIN_REG) >> 18) & 0x1FF`.
+     6. Retake software PBUS ownership: `REG_WRITE(PBUS_CTRL_REG, REG_READ(PBUS_CTRL_REG) | 1u)`.
+     7. Explicitly write power stages:
+        - `pbus_write(4, 1, 0)`: Disable TX power amp.
+        - `pbus_write(5, 1, 0)`: Disable TX driver.
+        - `pbus_write(0, 1, 0x184)`: RX bias enable.
+        - `pbus_write(1, 1, 0x189)`: RX mixer bias enable.
+        - `pbus_write(1, 2, rf)`: Commit RF LNA gain stage.
+        - `pbus_write(0, 1, bb)`: Commit Baseband VGA gain stage.
+
+---
+
+## 5. Transmit (TX) & Carrier Generation Capabilities
+
+While WiFiSDR is optimized as a high-bandwidth 80 MSPS receive front-end, the ESP32-S3 silicon possesses distinct transmit capabilities across both RF and digital domains:
+
+### 5.1 RF Continuous Wave (CW) & Single-Carrier Test Transmission
+In factory testing (`librftest.a` / `EspRFTestTool`), the ESP32-S3 can emit an unmodulated single-carrier test tone:
+* **Mechanism**: The Wi-Fi transmitter is enabled with packet framing disabled, forcing the internal TX mixer to modulate DC (`I = max, Q = 0`).
+* **Registers**:
+  - `pbus_write(4, 1, tx_power)`: Enables physical RF Power Amplifier (PA).
+  - `pbus_write(5, 1, tx_drv)`: Enables TX driver amplifier.
+  - Setting modem register `0x6001C080` bit 1 forces continuous TX mode (`TX_FORCE`).
+* **Output Power**: Up to $+20\text{ dBm}$ (100 mW) on 2.4 GHz channels.
+* **Use Cases**: Carrier verification, antenna SWR matching, power amplifier calibration, and harmonic measurement.
+
+### 5.2 Polar Modulation Transceiver (`esp32-sdr-trx`)
+Because the ESP32-S3 lacks a high-speed digital-to-analog converter (DAC) input path to stream arbitrary wideband I/Q waveforms into the TX mixer, projects like Jochen Hammes' `esp32-sdr-trx` implement **software-steered polar modulation**:
+* **Phase / Frequency Modulation**:
+  The host decomposes an analytic audio signal into amplitude $A(t)$ and phase $\phi(t)$. The derivative $\frac{d\phi}{dt}$ represents instantaneous frequency deviation.
+  The host streams frequency deviation words to the ESP32-S3 at $\sim 40,000\text{ updates/sec}$, which updates the 24-bit SDM word in `I2C_SDM` (`0x63`).
+* **Amplitude Modulation**:
+  Simultaneously, the envelope $A(t)$ is modulated by dynamically writing `AGC_GAIN_FORCE_REG` or `PBUS_RF_GAIN_REG` in fine $\sim 0.28\text{ dB}$ steps.
+* **Supported Modes**: Narrowband FM (NFM), Single Sideband (USB/LSB voice), CW Morse code, and RTTY in the 2320–2450 MHz amateur band.
+* **Thermal Drift Compensation**: High-rate transmission causes internal die heating ($+15^\circ\text{C}$ to $+30^\circ\text{C}$), pulling the crystal frequency by several kilohertz. A predictive feedback model driven by the ESP32 internal temperature sensor (`temperature_sensor_get_celsius()`) applies compensating offsets to the SDM register.
+
+### 5.3 Digital High-Speed Parallel SIMD Streaming (`wur.gpio_out`)
+To stream raw data off-chip at rates exceeding standard SPI/I2S/USB interfaces (up to **200 MB/s** sustained):
+* **Dedicated GPIO Instructions**: The Xtensa instruction `wur.gpio_out \reg` (Write User Register) writes a register directly to dedicated CPU output lines in a **single processor clock cycle** ($4.16\text{ ns}$ at 240 MHz).
+* **Dual-Core 16-Bit Parallel Bus**:
+  - **Core 0** drives 8 pins (Lane 0): GPIO `4, 5, 6, 7, 15, 16, 17, 18`.
+  - **Core 1** drives 8 pins (Lane 1): GPIO `3, 46, 9, 10, 11, 12, 13, 14`.
+* **Xtensa PIE Vector Bit Packing**:
+  Each core uses 128-bit vector instructions (`ee.vld.128.ip`, `ee.vunzip.16`, `ee.vunzip.8`) and zero-overhead hardware loops (`wsr.lcount`) to pack 16 10-bit IQ pairs into 40 bytes.
+* **Cycle-Exact Output Cadence**:
+  40 bytes are emitted in exactly **91 CPU cycles**, holding each byte for **2 clock cycles** ($120\text{ MHz}$ byte rate per lane), providing $2 \times 120\text{ MB/s} = 240\text{ MB/s}$ aggregate raw bus bandwidth.
+
+---
+
+## 6. Comprehensive Test & Diagnostic Modes
+
+The WiFiSDR system includes built-in test pattern generators implemented across both ESP32 firmware and FPGA PL gateware for end-to-end verification without live over-the-air signals:
+
+```
+  Test Mode ID      Source      Description                              Verification Purpose
+  ────────────      ──────      ─────────────────────────────────        ────────────────────────────────────
+  Mode 0            ESP32 / PL  Monotonic Ramp Counter                   Exact sample order & dropped sample check
+  Mode 1            PL Gateware Quadrature DDS Complex Tone (CW)         SDR++ waterfall sharpness & FFT test
+  Mode 2            PL Gateware Galois LFSR PRBS Noise                   Gaussian noise floor & AGC linearity
+  Mode 3            ESP32       Raw Counter Stream                       Firmware SIMD packing validation
+  Mode 4            ESP32       Framed Ramp Pattern                      Inter-lane ping-pong alignment
+  WALK_PINS         ESP32       Walking-One Static GPIO Sweep            Physical header pin continuity & soldering
+```
+
+### 6.1 Mode Details
+1. **Monotonic Counter (Mode 0)**:
+   - $I$ channel increments monotonically: $0, 1, 2, 3 \dots 65535$.
+   - $Q$ channel decrements monotonically: $65535, 65534 \dots 0$.
+   - Validated on host via [`scripts/verify_capture.py`](../scripts/verify_capture.py): verifies that every single 16-bit word is contiguous and sequential with zero drops.
+2. **Quadrature DDS Complex Tone (Mode 1)**:
+   - Numerically Controlled Oscillator (NCO) reading a 64-entry 16-bit sine/cosine lookup table ($\text{Amplitude } \pm 24000$).
+   - Generates a pure $+1.25\text{ MHz}$ or $+2.5\text{ MHz}$ complex analytic signal ($e^{j\omega t}$).
+   - Displays as a razor-sharp single carrier line in SDR++ or GQRX with $> 60\text{ dB}$ opposite-sideband suppression, verifying correct $I/Q$ channel pairing.
+3. **PRBS Pseudo-Random Noise (Mode 2)**:
+   - 16-bit Galois Linear Feedback Shift Register (LFSR) seeded with `0xACE1` ($I$) and `0x1337` ($Q$).
+   - Generates a flat, broadband pseudo-random noise floor across the entire selected decimation bandwidth.
+4. **Walking-One Pin Test (`CAPTURE_MODE_WALK_PINS`)**:
+   - Rotates a single active-high bit across all 16 parallel GPIO pins every 100 ms ($1 \ll 0 \dots 1 \ll 15$, then `0xFFFF`, then `0x0000`).
+   - Inspected on MicroZed via `wifisdr-ctl --status` (register `0x10`, `RAW_PINS`) to verify physical continuity of all MBCC-BK0 carrier board traces.
+
+---
+
+## 7. Silicon Quirks, Invariants & Failure Modes
+
+Over the course of developing WiFiSDR, multiple undocumented silicon quirks and system failure modes were discovered and cataloged:
+
+### 7.1 Internal SRAM Bank Contention (The "FreeRTOS Crash Trap")
+* **Symptom**: Spurious CPU resets with `rst:0xc (RTC_SW_CPU_RST)` or `Guru Meditation Error: Core 0 panic'ed (LoadProhibited)`.
 * **Root Cause**:
-  * In the ESP32-S3 memory architecture, SRAM Bank 2 (`0x3FCD0000`) and Bank 3 (`0x3FCE0000`) overlap with the FreeRTOS heap, Task Control Blocks (TCBs), and ESP-IDF ROM data (`0x3FCED710`).
-  * Routing the hardware dump engine to Banks 2 and 3 obliterated FreeRTOS memory, triggering CPU resets (`rst:0xc (RTC_SW_CPU_RST)`).
-* **Mitigation & Invariants**:
-  * **2-Bank Isolation**: The acquisition engine routes only between physical Bank 0 (`0x3FCB0000`) and Bank 1 (`0x3FCC0000`). Banks 2 and 3 are never selected by `DUMP_BANK_SELECT_REG`.
-  * **Dynamic Heap Reservation**: `SOC_RESERVE_MEMORY_REGION(0x3FCB0000, 0x3FCD0000, capture_sram)` excludes the 128 KiB capture area from the ESP-IDF heap allocator.
-  * **Per-Core Bank Assignment**: Core 0 reads strictly from Bank 0, while Core 1 reads strictly from Bank 1.
+  The ESP32-S3 address space maps internal SRAM into consecutive 64 KiB banks:
+  - Bank 0: `0x3FCB0000`
+  - Bank 1: `0x3FCC0000`
+  - Bank 2: `0x3FCD0000`
+  - Bank 3: `0x3FCE0000`
+  In ESP-IDF, Bank 2 and Bank 3 overlap directly with the FreeRTOS heap allocator, task stacks, and ESP-IDF ROM data (`0x3FCED710`). Selecting Bank 2 or 3 in `DUMP_BANK_SELECT_REG` causes the hardware ADC DMA writer to overwrite active FreeRTOS data structures at 320 MB/s.
+* **Mandatory Invariant**:
+  - **Only Banks 0 and 1 are ever selected** by `DUMP_BANK_SELECT_REG`.
+  - The capture memory region is explicitly reserved from the heap via `SOC_RESERVE_MEMORY_REGION(0x3FCB0000, 0x3FCD0000, capture_sram)`.
+  - Core 0 reads exclusively from Bank 0; Core 1 reads exclusively from Bank 1.
+
+### 7.2 Zero-IF DC Offset & Waterfall Notch/Divot Dynamics
+* **Symptom**: A massive $+25\text{ dB}$ to $+30\text{ dB}$ carrier spike in the center of the SDR waterfall, or a deep crater/divot when filtered.
+* **Mechanism**: Direct-conversion (zero-IF) architectures mix the RF signal directly to 0 Hz baseband. Imperfect LO-to-RF isolation causes the LO to self-mix with itself, creating a significant static DC bias.
+* **Why Standard High-Pass Filters Fail**:
+  Applying a standard single-pole high-pass IIR filter with $f_c \approx 25\text{ kHz}$ notches out a 50 kHz swath across ~40 FFT bins in a 2048-point FFT at 2.5 MSPS. This creates a prominent, hollow "divot" crater in the waterfall.
+* **Correct Solution**:
+  Use an **ultra-narrow Exponential Moving Average (EMA) DC subtractor** ($f_c \approx 12\text{ Hz}$ at 2.5 MSPS, Shift 15, $\tau \approx 13.1\text{ ms}$):
+  $$dc\_mean\_i \mathrel{+}= ((xi \ll 16) - dc\_mean\_i) \gg 15$$
+  $$yi = xi - ((dc\_mean\_i + 32768) \gg 16)$$
+  This subtracts the true scalar DC offset without notching or distorting legitimate adjacent baseband signals.
+
+### 7.3 High-Rate Scroll Retune Storms
+* **Symptom**: Rapid mouse-wheel scrolling across frequencies in SDR++ causes the ESP32 to freeze, disconnect, or fail to achieve PLL lock.
+* **Root Cause**: The 512-code capacitor trim sweep takes $10 \dots 15\text{ ms}$ per retune. An SDR GUI issuing 50 tuning commands per second floods the ESP32 UART RX FIFO, interrupting the lock loop.
+* **Solution**: `rtl_tcp_server` implements a **50 ms asynchronous debounce delay window** (`esp32_tuner_worker`). Intermediate scroll ticks coalesce seamlessly into the latest frequency, and the physical RF PLL is retuned only once scrolling pauses.
 
 ---
 
-## 7. Hardware Register Configuration Details
+## 8. Summary Register Reference Map
 
-### Dedicated GPIO Output Matrix Mapping
-To route the Xtensa `wur.gpio_out` instruction directly to physical pins:
-* **Core 0 (Lane 0)**:
-  * Registers: `GPIO_FUNC0_OUT_SEL_CFG_REG + 4*pin` set to `PRO_ALONEGPIO_OUT[0..7]_IDX | GPIO_FUNC0_OEN_SEL`
-  * Pins: GPIO 4, 5, 6, 7, 15, 16, 17, 18
-* **Core 1 (Lane 1)**:
-  * Registers: `GPIO_FUNC0_OUT_SEL_CFG_REG + 4*pin` set to `CORE1_GPIO_OUT[0..7]_IDX | GPIO_FUNC0_OEN_SEL`
-  * Pins: GPIO 3, 46, 9, 10, 11, 12, 13, 14
-
-### Hardware 20 MHz Forwarded Clock Generation
-To produce a continuous, zero-jitter 20 MHz reference without CPU overhead:
-* Peripheral: **I2S0**
-* Clock Source: `BBPLL 240 MHz` (`I2S_CLK_SRC_PLL_240M`)
-* Divider: `TX_CLKM_DIV_NUM = 12` ($240\text{ MHz} / 12 = 20.000\text{ MHz}$)
-* Output Routing: Connect `I2S0_MCLK_OUT_IDX` via GPIO matrix to **GPIO 41**, enabled in `GPIO_ENABLE1_W1TS_REG` (bit 9).
-
----
-
-## 8. Runtime Frequency Tuning & UART Control Protocol
-
-When an SDR application (e.g., SDR++, GQRX, GNU Radio) tunes the frequency via `rtl_tcp`, the tuning parameter is propagated to the ESP32-S3 over a dedicated UART link:
-
-```
-  +──────────────────+   TCP Port 1234   +──────────────────────+
-  | Client SDR App   | ────────────────► | rtl_tcp_server (PS)  |
-  | (GQRX / SDR++)   |  cmd 0x01: Freq   +──────────┬───────────+
-  +──────────────────+                              │ UART (/dev/ttyPS1)
-                                                    ▼ "FREQ 2412000000\n"
-                                         +──────────────────────+
-                                         | ESP32-S3 Core 0      |
-                                         | - poll_uart_commands |
-                                         | - radio_set_frequency|
-                                         +──────────────────────+
-```
-
-### 1. Serial Command Format
-* **Baud Rate**: 115,200 baud (8N1) on ESP32-S3 UART0 and native USB-Serial-JTAG (`/dev/ttyACM0`).
-* **Command Strings**:
-  * `FREQ <hz>\n`: Tunes RF center frequency (e.g., `FREQ 2412000000` for Wi-Fi Channel 1). Range: 1,841,666,667 Hz to 2,790,000,000 Hz.
-  * `GAIN <0..63>\n`: Sets RF low-noise amplifier (LNA) and baseband programmable gain amplifier (PGA).
-  * `STATUS\n`: Returns streaming state, frequency, normal vs 5/6 mode, PLL lock flag, median capacitor code, lock window boundaries, and gain stages.
-
-### 2. Frequency Synthesizer Algorithm (`radio_set_frequency`)
-* **Frequency Range**: 1,841.67 MHz to 2,790.00 MHz.
-* **LO Conversion Mode**:
-  * **Normal Mode** ($\ge 2210\text{ MHz}$):
-    $$\text{step\_hz} = 30,000,000\text{ Hz}$$
-    $$\text{CKGEN Block } 0x65 \text{ Register } 0 \text{ Bit } 4 = 0$$
-  * **5/6 LO Mode** ($< 2210\text{ MHz}$):
-    $$\text{step\_hz} = 25,000,000\text{ Hz}$$
-    $$\text{CKGEN Block } 0x65 \text{ Register } 0 \text{ Bit } 4 = 1 \text{ (Bit mask } 0x10\text{)}$$
-* **Fractional-N Sigma-Delta Modulator (SDM)**:
-  From the 40 MHz reference crystal and 24-bit SDM word:
-  $$\text{scaled} = \left\lfloor\frac{f_{\text{target}} \times 65536 + \text{step\_hz}/2}{\text{step\_hz}}\right\rfloor$$
-  $$\text{sdm\_val} = \text{scaled} - (32 \times 65536)$$
-  $$\text{pll\_hz} = \left\lfloor\frac{30,000,000 \times \text{scaled} + 32768}{65536}\right\rfloor$$
-  $$\text{effective\_lo\_hz} = \left\lfloor\frac{\text{step\_hz} \times \text{scaled} + 32768}{65536}\right\rfloor$$
-  The SDM word is written to I2C Block `0x63`:
-  - `reg 0 = 0x07`
-  - `reg 3 = (sdm_val >> 16) & 0xFF`
-  - `reg 4 = (sdm_val >> 8) & 0xFF`
-  - `reg 5 = sdm_val & 0xFF`
-  - `reg 0 = 0x17`
-* **PLL Calibration Sequence**:
-  1. Set software ownership in `RFPLL_OWNER_REG` (`0x6000E0C4`, bit 25).
-  2. Toggle PLL calibration in `I2C_RFPLL` (`0x62`) reg 0: bits `0x40`, `0x20` sequence.
-  3. Poll `I2C_RFPLL` reg 7 bit 1 until calibrated (max 100 polls of 20 µs).
-* **Capacitor Trim Calibration (Real Sweep)**:
-  The on-chip LC VCO contains a 9-bit binary-weighted capacitor trim bank (codes $0 \dots 511$).
-  Upon tuning, the firmware sweeps all 512 capacitor codes using `I2C_RFPLL` reg 1 (`cap[7:0]`) and reg 2 bit 4 (`cap[8]`).
-  At each code (20 µs dwell), it checks lock detector `(I2C_RFPLL reg 12 >> 2) & 3 == 0`.
-  The firmware finds the longest contiguous interval of locked codes and sets the operational code to the median:
-  $$\text{cap\_code} = \text{best\_start} + \left\lfloor\frac{\text{best\_length} - 1}{2}\right\rfloor$$
-* **Empirical Silicon Lock Windows (Measured on Target)**:
-  | Frequency | Mode | Median Cap | Lock Window | Window Width |
-  |---|---|---|---|---|
-  | 1850 MHz | 5/6 | 368 | 363 .. 373 | 11 codes |
-  | 1900 MHz | 5/6 | 314 | 310 .. 319 | 10 codes |
-  | 2000 MHz | 5/6 | 220 | 215 .. 225 | 11 codes |
-  | 2412 MHz | Normal | 211 | 206 .. 216 | 11 codes |
-  | 2440 MHz | Normal | 191 | 187 .. 196 | 10 codes |
-  | 2484 MHz | Normal | 162 | 157 .. 167 | 11 codes |
-  | 2600 MHz | Normal | 90 | 86 .. 95 | 10 codes |
-  | 2700 MHz | Normal | 36 | 31 .. 41 | 11 codes |
-
-### 3. Analog Front-End Gain Control (`radio_set_gain`)
-* **AGC Forcing**:
-  - `AGC_CTRL_REG` (`0x6001C01C`): bits 16..22 set to `0x7F`.
-  - `AGC_DISABLE_REG` (`0x6001C034`): bit 7 set to `1` (disables Wi-Fi hardware AGC).
-  - `AGC_RX_FORCE_REG` (`0x6001C080`): bit 0 set to `1` (forces receive mode).
-  - `AGC_GAIN_FORCE_REG` (`0x6001C02C`): bits 24..30 set to gain index (0..63), bit 23 forced.
-* **PBUS Direct Stage Configuration**:
-  - `PBUS_CTRL_REG` (`0x60006104`): bit 0 set to 1 (takes CPU ownership of PBUS).
-  - `pbus_write(1, 2, rf_gain)` writes physical RF LNA stage.
-  - `pbus_write(0, 1, bb_gain)` writes physical Baseband VGA stage.
-
-### 4. Out-of-Band Retune Coordination During Active 80 MSPS Streaming
-* When a `FREQ` command arrives while streaming:
-  1. If in `CAPTURE_MODE_LIVE_RADIO`, the DMA dump engine is momentarily stopped (`DUMP_CTRL_REG &= ~DUMP_CTRL_RUN`).
-  2. RF PLL reprogramming, SDM update, and 512-code capacitor sweep execute on Core 0 (~10 ms).
-  3. If in `CAPTURE_MODE_LIVE_RADIO`, the DMA dump engine is restarted.
-  4. Pacing cycle reference `target_cycle` is immediately resynchronized:
-     $$\text{target\_cycle} = \text{cpu\_cycles}()$$
-     This prevents Core 0 from bursting queued frames to catch up after the 10 ms calibration pause, maintaining smooth, continuous 80 MSPS transmission without FIFO overflow or link dropouts.
-
-### 5. High-Rate Retune Debouncing (`rtl_tcp_server`)
-When a user scrolls the mouse wheel across the waterfall or frequency bar in SDR applications (such as SDR++), dozens of `0x01` frequency change commands can be issued in a fraction of a second.
-* **Problem**: The ESP32 512-step capacitor sweep takes ~10–15 ms per retune. Bombarding UART with back-to-back `FREQ` commands causes UART RX FIFO overflows and prevents PLL lock.
-* **Solution**: A dedicated background worker thread (`esp32_tuner_worker`) in `rtl_tcp_server` buffers the requested frequency under a mutex condition variable and implements a **50 ms debounce delay window**.
-* Intermediate scroll ticks coalesce seamlessly into the latest target frequency, ensuring the physical ESP32 RF PLL is tuned only once scrolling pauses, preserving link stability and responsive waterfall interactivity.
-
----
-
-## 5. MicroZed Hardware Control Link (UART0 over EMIO)
-
-Rather than controlling the ESP32 front-end from host serial connections (which is strictly forbidden in normal SDR operation), the Zynq Processing System (PS) on the MicroZed controls the ESP32 directly across the physical carrier headers:
-
-* **Zynq Architecture**:
-  * Zynq PS `UART0` peripheral enabled and routed through **EMIO** to PL fabric.
-  * PL pin `U14` (`IO_L2P_T0_34` on MBCC-BK0 Header J5.21) drives **`uart0_tx`** (MicroZed $\rightarrow$ ESP32 GPIO 44 RX).
-  * PL pin `U15` (`IO_L2N_T0_34` on MBCC-BK0 Header J5.22) receives **`uart0_rx`** (ESP32 GPIO 43 TX $\rightarrow$ MicroZed).
-* **Linux Kernel Device**:
-  * Activated as `&uart0 { status = "okay"; current-speed = <115200>; };` in device tree.
-  * Exposed on Linux as **`/dev/ttyPS1`** (xuartps driver at `0xE0000000`, IRQ 26).
-* **ESP32 Firmware Configuration**:
-  * Hardware UART0 configured at boot via ESP-IDF `uart_param_config` and `uart_set_pin(UART_NUM_0, 43, 44, ...)`.
-  * Runs at 115200 baud, 8 data bits, no parity, 1 stop bit (8N1).
-  * Polled non-blocking via hardware FIFO in both idle standby and live 80 MSPS SIMD streaming modes.
-* **MicroZed Control Tooling**:
-  * `wifisdr-ctl --esp-ping`: verifies bidirectional ping/pong.
-  * `wifisdr-ctl --esp-status`: queries PLL frequency, lock state, capacitor code, and analog gain.
-  * `wifisdr-ctl --esp-freq <Hz>`: retunes carrier LO (e.g. `2412000000` to `2462000000`).
-  * `wifisdr-ctl --esp-gain <0..63>`: adjusts RF/BB analog gain.
-  * `wifisdr-ctl --esp-start` / `--esp-stop`: starts/stops IQ sample streaming.
-* **Network RTL-TCP Daemon Integration**:
-  * `rtl_tcp_server` opens `/dev/ttyPS1` on MicroZed, translating incoming client tuning requests (`0x01` frequency tune, `0x04` gain adjustment, connection lifecycle `START`/`STOP`) straight to the ESP32 over `/dev/ttyPS1`.
-  * Remote SDR software (e.g. SDR++, GQRX) connects solely over Ethernet TCP (`192.168.1.215:1234`), requiring zero serial connections on the host machine.
-* **On-Boot Automated Initialization**:
-  * Managed by `/etc/init.d/S90wifisdr` on the MicroZed rootfs.
-  * Checks ESP32 responsiveness with `wifisdr-ctl --esp-ping`, pulsing hardware reset line `U13` if unresponsive.
-  * Initializes the ESP32 into continuous 80 MSPS streaming (`wifisdr-ctl --esp-start`) prior to launching `rtl_tcp_server`.
-  * The ESP32 remains in its streaming state continuously, so client disconnects and reconnects from SoapySDR, SDR++, or GQRX do not cause link restarts or PLL disruptions.
-
-
+| Register / Block | Physical Address | Description / Role |
+|---|---|---|
+| **`DUMP_CTRL_REG`** | `0x60033D5C` | Master baseband ADC dump enable, circular mode, sample rate |
+| **`DUMP_WRITE_INDEX_REG`**| `0x60033D60` | Hardware read-only write pointer ($0 \dots 16383$) within SRAM ring |
+| **`DUMP_CONFIG_REG`** | `0x60033D90` | Dump engine configuration word (`0x000C2040` for raw IQ) |
+| **`DUMP_BANK_SELECT_REG`**| `0x600C101C` | Routes dump engine to SRAM Bank 0 (`0x1`) or Bank 1 (`0x2`) |
+| **`RFPLL_OWNER_REG`** | `0x6000E0C4` | Bit 25 enables software manual ownership of RFPLL |
+| **`BB_ENABLE_REG`** | `0x6002600C` | Bit 1: Baseband Power (`BB_EN`), Bits `[3:2]`: Filter Width |
+| **`FE_WIDTH_REG`** | `0x60006100` | Bits `[21:16]`: Front-end analog channel bandwidth (40 MHz) |
+| **`PBUS_CTRL_REG`** | `0x60006104` | Bit 0: PBUS Mastership (`0` = AGC, `1` = Software Manual) |
+| **`PBUS_STATUS_REG`** | `0x60006110` | Bit 31: PBUS Busy, Bits `[15:14]`: RX Force |
+| **`PBUS_BB_GAIN_REG`** | `0x60006118` | Bits `[17:9]`: Current physical baseband VGA gain code |
+| **`PBUS_RF_GAIN_REG`** | `0x6000611C` | Bits `[26:18]`: Current physical RF LNA gain code |
+| **`AGC_CTRL_REG`** | `0x6001C01C` | Bits `[22:16]`: Wi-Fi AGC loop configuration override |
+| **`AGC_GAIN_FORCE_REG`**| `0x6001C02C` | Bits `[30:24]`: Forced AGC gain index ($0 \dots 63$), Bit 23: Force enable |
+| **`AGC_DISABLE_REG`** | `0x6001C034` | Bit 7: Hardware Wi-Fi AGC disable |
+| **`AGC_RX_FORCE_REG`** | `0x6001C080` | Bit 0: Force RX mode, Bit 1: Force TX mode |
+| **`I2C_RFPLL` (`0x62`)** | `regi2c 0x62` | RF PLL divider, calibration trigger, 9-bit capacitor trim bank |
+| **`I2C_SDM` (`0x63`)** | `regi2c 0x63` | 24-bit Fractional-N Sigma-Delta Modulator tuning words |
+| **`I2C_CKGEN` (`0x65`)** | `regi2c 0x65` | Reg 0 Bit 4: Undocumented 5/6 LO conversion mode (< 2.21 GHz) |
+| **`I2C_BB_FILTER` (`0x67`)**| `regi2c 0x67` | Regs 6, 7: Baseband active RC low-pass corner filter |

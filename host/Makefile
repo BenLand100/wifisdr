@@ -15,6 +15,7 @@ LIB_OBJS = $(LIB_DIR)/wifisdr_ctrl.o $(LIB_DIR)/dma_ring.o
 BINARIES = $(BIN_DIR)/wifisdr-ctl \
            $(BIN_DIR)/wifisdr-capture \
            $(BIN_DIR)/wifisdr-diag \
+           $(BIN_DIR)/wifisdr-rf-test \
            $(BIN_DIR)/rtl_tcp_server \
            $(BIN_DIR)/esp32_uart_bridge
 
@@ -35,6 +36,9 @@ $(BIN_DIR)/wifisdr-capture: $(CLI_DIR)/wifisdr_capture.c $(LIB_OBJS)
 	$(CC) $(CFLAGS) $< $(LIB_OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/wifisdr-diag: $(CLI_DIR)/wifisdr_diag.c $(LIB_OBJS)
+	$(CC) $(CFLAGS) $< $(LIB_OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/wifisdr-rf-test: $(CLI_DIR)/wifisdr_rf_test.c $(LIB_OBJS)
 	$(CC) $(CFLAGS) $< $(LIB_OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/rtl_tcp_server: $(SRV_DIR)/rtl_tcp_server.c $(LIB_OBJS)

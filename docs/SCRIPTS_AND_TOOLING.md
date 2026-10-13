@@ -60,11 +60,18 @@ This document provides a comprehensive reference for all automation, build, flas
 | Script | Purpose | Toolchain / Output | Example Invocation |
 |---|---|---|---|
 | [`scripts/build_host.sh`](../scripts/build_host.sh) | Cross-compile host tools | Buildroot ARM GCC (`arm-linux-gcc`) $\rightarrow$ `host/bin/` | `./scripts/build_host.sh`<br>`./scripts/build_host.sh clean` |
+| `wifisdr-rf-test` | Radio RF verification test suite | Standalone CLI tool on MicroZed verifying bus framing, RF PLL lock, gain response, and live noise | `./scripts/zed_run.py wifisdr-rf-test` |
 
 ### Key Details & Options
 - **`build_host.sh`**:
   - Autodetects the cross-compiler in `build/buildroot/output/host/bin/arm-linux-gcc` or system `arm-linux-gnueabihf-gcc`.
-  - Compiles: `wifisdr-ctl`, `wifisdr-capture`, `wifisdr-diag`, `rtl_tcp_server`, and `esp32_uart_bridge`.
+  - Compiles: `wifisdr-ctl`, `wifisdr-capture`, `wifisdr-diag`, `wifisdr-rf-test`, `rtl_tcp_server`, and `esp32_uart_bridge`.
+- **`wifisdr-rf-test`**:
+  - Standalone verification tool executing all 4 radio diagnostic stages:
+    1. **Physical Bus & Framing Test**: Verifies 0 framing errors across 50 SIMD ramp frames over the 16-bit parallel bus.
+    2. **Synthesizer Sweep Test**: Verifies PLL lock and capacitor window length $\ge 8$ across 1900 MHz (5/6 mode), 2412, 2437, 2462, 2484 MHz.
+    3. **Gain Response Test**: Sweeps gain codes 10..55, verifying monotonic gain staging and RMS power scaling.
+    4. **Live RF Noise Test**: Captures 20 frames at 2.5 MSPS, verifying healthy Gaussian noise variance and negligible sample repeats ($< 0.1\%$).
 
 ---
 

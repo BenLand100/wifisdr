@@ -145,7 +145,9 @@ static void prepare_descriptor(unsigned lane, unsigned b, unsigned first, unsign
     tx->reserved[0] = 0;
     tx->reserved[1] = 0;
     tx->sequence = sequence;
-    tx->layout = first | (count << 14) | (b << 28) | ((uint32_t)LINK_VERSION << 30);
+    /* layout[29:28] holds sequence % 4 for link_lane header verification */
+    uint32_t bank_field = sequence & 3u;
+    tx->layout = first | (count << 14) | (bank_field << 28) | ((uint32_t)LINK_VERSION << 30);
     tx->fragment[0].address = (uint32_t)(p + head_at);
     tx->fragment[0].groups = head ? 1 : 0;
     tx->fragment[1].address = (uint32_t)(p + bulk_at);

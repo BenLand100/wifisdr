@@ -8,7 +8,7 @@ Welcome to the technical documentation repository for the **WiFiSDR** project. A
 
 | Document | Primary Domain | Key Topics Covered |
 |---|---|---|
-| [`ESP32S3_RADIO_SDR.md`](ESP32S3_RADIO_SDR.md) | ESP32-S3 RF & Baseband | Undocumented radio diagnostic registers, 80 MSPS 10-bit ADC capture, rotating SRAM buffers, `wur.gpio_out` instruction, link unit framing |
+| [`ESP32S3_RADIO_SDR.md`](ESP32S3_RADIO_SDR.md) | ESP32-S3 RF, Baseband & SDR | Undocumented radio registers, raw 80 MSPS I/Q ADC dump engine, wideband 1.84–2.79 GHz LO tuning, 5/6 LO mode, capacitor sweep, PBUS/AGC gain staging, polar modulation & CW TX, test modes |
 | [`ESP32S3_FIRMWARE_AND_BUILD.md`](ESP32S3_FIRMWARE_AND_BUILD.md) | ESP32 Firmware Internals | Dual-core synchronization, L1 SRAM bank partitioning (`memory.ld`), SIMD assembly kernel (`transmit.S`), autonomous I2S 20 MHz forwarded clock |
 | [`HARDWARE_MICROZED_MBCC.md`](HARDWARE_MICROZED_MBCC.md) | Zynq Carrier & Power Rails | MicroZed SOM, MBCC-BK0 carrier card pinouts (Headers J4/J5), 3.3V `VCCO` jumper configuration, power distribution |
 | [`HARDWARE_WIRING.md`](HARDWARE_WIRING.md) | Interconnect & Pin Mapping | 16-bit parallel bus pin assignments, MRCC dedicated clock routing (GPIO 41 to Bank 34), length matching, grounding rules |
