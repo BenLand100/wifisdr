@@ -15,6 +15,8 @@ Welcome to the technical documentation repository for the **WiFiSDR** project. A
 | [`FPGA_AND_STREAMING_ARCHITECTURE.md`](FPGA_AND_STREAMING_ARCHITECTURE.md) | Zynq PL & Block Design | MMCM clock multiplication (240/120 MHz), Gray CDC FIFO, depacker, AXI DMA SG S2MM bursts into HP0, timing closure (+0.265 ns WNS), implementation quirks |
 | [`LINUX_HOST_AND_STREAMING.md`](LINUX_HOST_AND_STREAMING.md) | PS Linux OS & Software | 256 MiB contiguous DMA memory carveout, UIO drivers, circular ring buffer manager, CLI tools (`wifisdr-ctl`, `wifisdr-capture`, `wifisdr-diag`), `rtl_tcp` server daemon |
 | [`MICROZED_BOOT_AND_ROOTFS_GUIDE.md`](MICROZED_BOOT_AND_ROOTFS_GUIDE.md) | MicroZed OS & RootFS Deployment | Pre-built BSP sources, Buildroot (`zynq_microzed_defconfig`), PetaLinux workflow, `BOOT.BIN` packaging via BootGen, SD boot jumpers |
+| [`ESP32_FLASHING_GUIDE.md`](ESP32_FLASHING_GUIDE.md) | ESP32 Flashing & JTAG Guide | Local USB CDC and remote headless network flashing protocols via PL boot strapping |
+| [`SCRIPTS_AND_TOOLING.md`](SCRIPTS_AND_TOOLING.md) | Automation & Helper Scripts | Unified reference for all execution, build, flash, simulation, and verification scripts |
 
 ---
 
