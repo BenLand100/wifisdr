@@ -21,6 +21,8 @@
 #define RTL_TCP_DEFAULT_PORT 1234
 #define RTL_TCP_MAGIC        0x304C5452 /* "RTL0" */
 #define RTLSDR_TUNER_R820T   5
+#define WIFISDR_RADIO_BASE_RATE_HZ 20000000ULL
+
 
 typedef struct __attribute__((packed)) {
     char magic[4];
@@ -177,11 +179,11 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
             break;
         case 0x02: /* Set Sample Rate */
             ctx->current_rate_hz = param;
-            printf("[rtl_tcp] Set sample rate: %u Hz (%.3f MSPS)\n", param, param / 1e6);
+            printf("[rtl_tcp] Set sample rate request: %u Hz (%.3f MSPS)\n", param, param / 1e6);
             {
                 uint8_t decim = 1;
-                if (param > 0 && param < 80000000U) {
-                    uint32_t d = (uint32_t)(80000000ULL / param);
+                if (param > 0 && param <= WIFISDR_RADIO_BASE_RATE_HZ) {
+                    uint32_t d = (uint32_t)((WIFISDR_RADIO_BASE_RATE_HZ + param / 2) / param);
                     if (d >= 64) decim = 64;
                     else if (d >= 32) decim = 32;
                     else if (d >= 16) decim = 16;
@@ -190,8 +192,9 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
                     else if (d >= 2)  decim = 2;
                     else decim = 1;
                 }
-                printf("[rtl_tcp] Configured hardware PL decimation: %ux (Effective rate: %.2f MSPS)\n",
-                       (unsigned)decim, 80.0 / decim);
+                double eff_rate = (double)WIFISDR_RADIO_BASE_RATE_HZ / decim;
+                printf("[rtl_tcp] Configured hardware PL decimation: %ux (Effective rate: %.3f MSPS)\n",
+                       (unsigned)decim, eff_rate / 1e6);
                 wifisdr_ctrl_set_decim(&ctx->ctrl, decim);
             }
             break;
@@ -245,25 +248,26 @@ static void *client_cmd_worker(void *arg) {
 
 static bool send_all(int fd, const uint8_t *data, size_t len, volatile bool *active) {
     size_t total = 0;
+    int timeout_count = 0;
     while (total < len && *active && g_running) {
         ssize_t n = send(fd, data + total, len - total, MSG_NOSIGNAL);
         if (n > 0) {
             total += (size_t)n;
+            timeout_count = 0;
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             struct pollfd pfd = {.fd = fd, .events = POLLOUT};
-            int prc = poll(&pfd, 1, 20);
+            int prc = poll(&pfd, 1, 50);
             if (prc > 0 && (pfd.revents & POLLOUT)) continue;
-            /* Send buffer full: ensure even byte count to preserve I/Q alignment */
-            if ((total % 2) != 0 && total < len) {
-                send(fd, data + total, 1, MSG_NOSIGNAL);
+            if (prc == 0) {
+                timeout_count++;
+                if (timeout_count < 20) continue; /* Allow up to 1000ms TCP backpressure */
             }
-            return true;
         }
         return false;
     }
-    return true;
+    return (total == len);
 }
 
 static void serve_client(server_ctx_t *ctx, int client_fd) {
@@ -320,17 +324,23 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     uint64_t dma_timeouts = 0;
     int consecutive_timeouts = 0;
 
+    /* DC blocker filter states (I and Q channels) with Q16 fractional precision */
+    int64_t dc_acc_i = 0;
+    int32_t dc_prev_xi = 0;
+    int64_t dc_acc_q = 0;
+    int32_t dc_prev_xq = 0;
+
     while (g_running && carg->client_active) {
         const uint8_t *buf = NULL;
         size_t len = 0;
 
-        int rc = dma_ring_acquire(&ctx->ring, &buf, &len, 20);
+        int rc = dma_ring_acquire(&ctx->ring, &buf, &len, 100);
         if (!carg->client_active) break;
         if (rc == -ETIMEDOUT || rc == -EAGAIN) {
             dma_timeouts++;
             consecutive_timeouts++;
-            if (consecutive_timeouts >= 3) {
-                /* Hardware FIFO / DMA stalled; reset both cleanly to resume streaming */
+            if (consecutive_timeouts >= 10) {
+                /* Hardware FIFO / DMA stalled for >1000 ms; reset both cleanly to resume streaming */
                 wifisdr_ctrl_reset(&ctx->ctrl);
                 dma_ring_reset(&ctx->ring);
                 consecutive_timeouts = 0;
@@ -379,14 +389,36 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
                     break;
                 }
             } else {
-                /* Hardware PL already decimates stream; convert 16-bit signed IQ to 8-bit unsigned RTL-SDR IQ */
+                /* Hardware PL already decimates stream; apply real-time single-pole IIR DC blocker filter
+                 * (fc ~ 12.4 kHz at 2.5 MSPS) and convert 16-bit signed IQ to 8-bit unsigned RTL-SDR IQ */
                 const int16_t *s16 = (const int16_t *)payload_ptr;
                 size_t num_s = payload_bytes / 2;
                 if (num_s > max_samples) num_s = max_samples;
-                for (size_t s = 0; s < num_s; s++) {
-                    int v = (s16[s] >> 2) + 128;
-                    if (v < 0) v = 0; else if (v > 255) v = 255;
-                    u8_buf[s] = (uint8_t)v;
+                num_s &= ~1UL; /* Ensure pairs of I and Q */
+
+                for (size_t s = 0; s < num_s; s += 2) {
+                    int32_t xi = s16[s];
+                    int32_t xq = s16[s + 1];
+
+                    /* Single-pole IIR DC blocker filter in Q16 fixed-point (Shift 4, fc ~ 24.9 kHz at 2.5 MSPS):
+                     * acc[n] = ((x[n] - x[n-1]) << 16) + acc[n-1] - (acc[n-1] >> 4)
+                     * y[n] = (acc[n] + 32768) >> 16
+                     */
+                    dc_acc_i += ((int64_t)(xi - dc_prev_xi) << 16) - (dc_acc_i >> 4);
+                    dc_prev_xi = xi;
+                    int32_t yi = (int32_t)((dc_acc_i + 32768) >> 16);
+
+                    dc_acc_q += ((int64_t)(xq - dc_prev_xq) << 16) - (dc_acc_q >> 4);
+                    dc_prev_xq = xq;
+                    int32_t yq = (int32_t)((dc_acc_q + 32768) >> 16);
+
+                    int vi = ((yi + 2) >> 2) + 128;
+                    if (vi < 0) vi = 0; else if (vi > 255) vi = 255;
+                    u8_buf[s] = (uint8_t)vi;
+
+                    int vq = ((yq + 2) >> 2) + 128;
+                    if (vq < 0) vq = 0; else if (vq > 255) vq = 255;
+                    u8_buf[s + 1] = (uint8_t)vq;
                 }
 
                 if (!send_all(client_fd, u8_buf, num_s, &carg->client_active)) {

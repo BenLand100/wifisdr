@@ -579,6 +579,38 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 
 ---
 
+### Step 16: Live Radio Decimation Alignment & Q16 DC Blocker Filter
+* **Status**: Completed
+* **Goal**: Eliminate SDR++ audio stuttering/underruns and remove the prominent center waterfall DC spike by correcting hardware decimation mapping and implementing integer-precision DC filtering.
+* **Key Tasks**:
+  - Sample Rate Decimation Mapping:
+    - Identified that the physical Wi-Fi ADC hardware dump engine in `CAPTURE_MODE_LIVE_RADIO` runs at **20.00 MSPS** base inflow (not 80 MSPS).
+    - Updated `rtl_tcp_server.c` sample rate handler (`case 0x02`) to compute `decim = (20000000ULL + param / 2) / param` from `#define WIFISDR_RADIO_BASE_RATE_HZ 20000000ULL`.
+    - Requesting 2.5 MSPS now programs 8x hardware decimation, delivering exact 2.500 MSPS (5.0 MB/s network stream) rather than 625 kSPS, preventing SDR++ demodulator starvation.
+  - Streaming Hardening & Underrun Elimination:
+    - Increased `dma_ring_acquire` timeout from 20 ms to 100 ms and stall reset threshold from 3 timeouts (60 ms) to 10 timeouts (1000 ms), eliminating spurious DMA ring and FIFO resets.
+    - Updated `send_all()` with robust retry backpressure (up to 1000 ms) on `EAGAIN` / `EWOULDBLOCK`, preventing dropped partial packets and maintaining strict I/Q byte parity.
+  - Real-Time Q16 Fixed-Point DC Blocker Filter:
+    - Diagnosed direct-conversion zero-IF LO self-mixing producing a +26.88 dB DC carrier spike and 20 kHz $1/f$ flicker hump.
+    - Implemented single-pole IIR filter in Q16 fixed-point arithmetic (`Shift 4`, $f_c \approx 25$ kHz at 2.5 MSPS):
+      $$acc[n] = ((x[n] - x[n-1]) \ll 16) + acc[n-1] - (acc[n-1] \gg 4)$$
+      $$y[n] = (acc[n] + 32768) \gg 16$$
+    - Applied symmetric rounding `((y + 2) >> 2) + 128` to center 8-bit unsigned conversion at 128 with zero truncation deadband.
+    - Reduced center DC bin prominence from **+26.88 dB** down to **-3.77 dB** (below the noise floor), completely eliminating the waterfall center spike.
+  - Created [`scripts/analyze_stream.py`](file:///home/benland100/Desktop/wifisdr/scripts/analyze_stream.py) for stream throughput, MSPS, PSD, and DC offset measurement.
+* **Artifacts**:
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`scripts/analyze_stream.py`](file:///home/benland100/Desktop/wifisdr/scripts/analyze_stream.py)
+  - [`docs/LINUX_HOST_AND_STREAMING.md`](file:///home/benland100/Desktop/wifisdr/docs/LINUX_HOST_AND_STREAMING.md)
+  - [`docs/SCRIPTS_AND_TOOLING.md`](file:///home/benland100/Desktop/wifisdr/docs/SCRIPTS_AND_TOOLING.md)
+* **Verification**:
+  - Cross-compiled with `./scripts/build_host.sh` and deployed to MicroZed.
+  - Verified with `./scripts/analyze_stream.py 2500000 2437000000`: sustained ~5.0 MB/s (2.5 MSPS) with zero timeouts, zero DMA overruns, and Raw DC at 48.71 dB (-3.77 dB prominence vs 52.49 dB noise floor).
+  - Verified at 1.25 MSPS and 10 MSPS: zero DC spikes across all decimation rates.
+  - Verified with `./scripts/test_rtltcp.py -r 2500000 -b 1048576`: 1.00 MB received in 0.18s cleanly.
+
+---
+
 ## Risk & Mitigation Matrix
 
 | Risk / Challenge | Impact | Mitigation Strategy |

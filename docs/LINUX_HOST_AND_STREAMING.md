@@ -197,27 +197,34 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
 * **Network Socket Hardening & Flow Control**:
   - `TCP_NODELAY = 1`: Disables Nagle's algorithm to eliminate network buffering latency.
   - `SO_SNDBUF = 2 MiB`: Expands kernel socket send buffer to smooth network jitter and bursty client reads.
-  - `send_all()` with Drop-on-Full: If client socket buffers fill up completely, frames are dropped rather than deadlocking the DMA acquisition thread.
-  - **Odd-Byte Parity Tracking**: Tracks byte offset across socket writes to ensure partial writes never break 16-bit / 8-bit complex I/Q pair alignment.
+  - `send_all()` with Congestion Backpressure: Retries up to 1000 ms on transient socket congestion (`EAGAIN` / `EWOULDBLOCK`) rather than dropping partial packets, preserving strict I/Q byte parity and continuous audio demodulation.
 * **Hardware PL Multi-Rate Decimation (`wifisdr_decimator.v`)**:
-  - The incoming stream is decimated directly in the FPGA Programmable Logic using power-of-two boxcar averaging filters ($M \in \{1, 2, 4, 8, 16, 32, 64\}$):
-    - $1\times$: 80.0 MSPS (Bypass)
-    - $2\times$: 40.0 MSPS (40 MHz slice)
-    - $4\times$: 20.0 MSPS (20 MHz slice)
-    - $8\times$: 10.0 MSPS (10 MHz slice)
-    - $16\times$: 5.0 MSPS (5 MHz channel)
-    - $32\times$: 2.5 MSPS (RTL-SDR standard)
-  - Eliminates host CPU software filtering bottlenecks; `rtl_tcp_server` CPU utilization is < 5%.
-* **Automatic Stall & Ring Overrun Recovery**:
+  - In `CAPTURE_MODE_LIVE_RADIO`, the base incoming rate into the PL decimator is **20.00 MSPS** (direct physical ADC dump engine):
+    - $1\times$: 20.0 MSPS (Full 20 MHz slice)
+    - $2\times$: 10.0 MSPS (10 MHz slice)
+    - $4\times$: 5.0 MSPS (5 MHz slice)
+    - $8\times$: 2.5 MSPS (RTL-SDR standard client rate)
+    - $16\times$: 1.25 MSPS (Narrowband slice)
+    - $32\times$: 625 kSPS
+    - $64\times$: 312.5 kSPS
+  - In test generator mode, base clock is 80.0 MSPS.
+  - Decimation is performed entirely in PL gateware, keeping CPU utilization under 5%.
+* **Real-Time Q16 Fixed-Point DC Blocker Filter**:
+  - Direct-conversion zero-IF mixing generates an unavoidable DC bias and $1/f$ flicker hump centered at 0 Hz.
+  - `rtl_tcp_server` implements a real-time single-pole IIR high-pass filter with 16-bit fractional precision state (`Q16`):
+    $$acc[n] = ((x[n] - x[n-1]) \ll 16) + acc[n-1] - (acc[n-1] \gg 4)$$
+    $$y[n] = (acc[n] + 32768) \gg 16$$
+  - Eliminates truncation deadbands and limit cycles, driving the DC center bin below the average RF noise floor (-3.8 dB prominence) and removing the waterfall center carrier spike.
+* **Stall & Ring Overrun Recovery**:
   - Dynamic DMA ring reset (`dma_ring_reset()`): If consumer drops behind and AXI DMA exhausts descriptors, the ring resets descriptor statuses and restarts DMA.
-  - Consecutive Timeout Recovery: After 3 consecutive DMA timeouts (~600 ms), the server automatically triggers an FPGA FIFO flush (`wifisdr_ctrl_reset()`) and DMA re-arm to clear any PL `dropping` state.
+  - Consecutive Timeout Recovery: After 10 consecutive DMA timeouts (1000 ms), the server triggers an FPGA FIFO flush (`wifisdr_ctrl_reset()`) and DMA re-arm to clear any PL stall.
 * **Command Translation**:
-  - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller, thread-safe with dedicated mutex.
-  - `0x02` (Set Sample Rate): Dynamically programs hardware decimation factor via AXI-Lite register `CR[23:16]`.
+  - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller, thread-safe with dedicated mutex and debouncing worker.
+  - `0x02` (Set Sample Rate): Dynamically programs hardware decimation factor via AXI-Lite register `CR[23:16]` from the 20.0 MHz base clock.
   - `0x04` (Set Tuner Gain): Maps client gain values to ESP32 gain codes `0..63` and sends `GAIN <g>`.
 * **Dual Output Modes**:
   - **Standard RTL-SDR Mode (8-bit Unsigned IQ)**:
-    - Converts 16-bit signed IQ samples to unsigned 8-bit bytes: `u8 = (s16 >> 2) + 128` (with $[0, 255]$ clamping).
+    - Converts DC-filtered 16-bit signed IQ samples to unsigned 8-bit bytes: `u8 = ((y + 2) >> 2) + 128` (with $[0, 255]$ clamping).
     - 100% plug-and-play compatible with SDR++, GQRX, SDR#, WebSDR, and GNU Radio (`gr-osmosdr`).
   - **Native 16-bit Signed Mode (`--raw16`)**:
     - Emits raw 16-bit signed IQ words directly for custom high-dynamic-range processing.

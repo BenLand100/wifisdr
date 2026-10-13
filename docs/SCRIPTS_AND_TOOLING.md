@@ -95,6 +95,7 @@ This document provides a comprehensive reference for all automation, build, flas
 | Script | Purpose | Validated Criteria | Example Invocation |
 |---|---|---|---|
 | [`scripts/test_rtltcp.py`](../scripts/test_rtltcp.py) | RTL-TCP streaming client | Handshake (`RTL0`), frequency tuning, rate configuration, and sample throughput | `./scripts/test_rtltcp.py -a 192.168.1.217 -p 1234 -b 1048576`<br>`./scripts/test_rtltcp.py -f 2412000000 -r 2500000` |
+| [`scripts/analyze_stream.py`](../scripts/analyze_stream.py) | Stream & spectral analyzer | Measures actual MB/s, MSPS, RF noise floor, DC carrier prominence, and filter cutoffs | `./scripts/analyze_stream.py 2500000 2437000000` |
 | [`scripts/test_scroll_debounce.py`](../scripts/test_scroll_debounce.py) | Rapid scroll stress test | Blasts 50 tuning commands in ~200 ms, verifies stream continuity & live RF Gaussian noise | `./scripts/test_scroll_debounce.py` |
 | [`scripts/test_tune_stream.py`](../scripts/test_tune_stream.py) | Dynamic retuning test | Hops frequency across 2412, 2437, 2462, 2484 MHz during active stream | `./scripts/test_tune_stream.py` |
 | [`scripts/verify_capture.py`](../scripts/verify_capture.py) | Raw DMA frame validator | Checks `0xA55A` frame sync, sequential sequence IDs, and `0x55AA55AA` trailer | `./scripts/verify_capture.py --file /tmp/capture.bin` |
