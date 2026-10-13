@@ -64,8 +64,14 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      ▼
   [Step 13.6] Headless ESP32 Firmware Reprogramming via MicroZed & PL BOOT Strapping (Completed)
      │
-     ▼ (Stretch Goal)
-  [Step 14] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation (Pending)
+     ▼
+  [Step 13.7] RTL-TCP Streaming Stability, Rate Decimation & Stall Recovery (Completed)
+     │
+     ▼
+  [Step 14] PL Digital Down-Conversion (DDC) & Multi-Rate Decimation (Completed)
+     │
+     ▼
+  [Step 15] ESP32 2-Bank Live RF Memory Isolation & Host Frequency Debouncer (Completed)
 ```
 
 ---
@@ -540,6 +546,36 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   - Bitstream deployed to `/mnt/boot/wifisdr.bit` and verified on MicroZed: `wifisdr-ctl --status` confirms `Hardware Decimation: 4x (Effective Rate: 20.00 MSPS)`.
   - Frequency retuning verified live end-to-end: `./scripts/test_tune_stream.py` tuned across 2412, 2437, 2462, 2484 MHz during streaming with 100% PLL lock (`lock=1`) and zero packet losses.
   - Streaming verified with `./scripts/test_rtltcp.py`: sustained 20 MSPS streaming with zero timeouts, zero overruns, and < 5% host CPU load.
+
+---
+
+### Step 15: ESP32 2-Bank Live RF Memory Isolation & Host Frequency Debouncer
+* **Status**: Completed
+* **Goal**: Enable stable, crash-free live radio RF ADC sample streaming in ESP32-S3 firmware without FreeRTOS heap memory corruption, and implement asynchronous tuning debouncing in `rtl_tcp_server` to protect the ESP32 UART from scroll event storms during interactive SDR GUI use.
+* **Key Tasks**:
+  - Memory Isolation & 2-Bank Ping-Pong Architecture:
+    - Identified that Bank 2 (`0x3FCD0000`) and Bank 3 (`0x3FCE0000`) in internal SRAM overlap with FreeRTOS heap, Task Control Blocks, and ESP-IDF ROM data (`0x3FCED710`).
+    - Configured explicit ESP-IDF heap reservation using `SOC_RESERVE_MEMORY_REGION(0x3FCB0000, 0x3FCD0000, capture_sram)` to safely protect Bank 0 and Bank 1 (128 KiB).
+    - Refactored `esp32/main/capture.c` into a 2-bank alternating ping-pong: Bank 0 (`0x3FCB0000`, Lane 0 / Core 0) and Bank 1 (`0x3FCC0000`, Lane 1 / Core 1), completely isolating FreeRTOS heap and stack.
+    - Updated `DUMP_BANK_SELECT_REG` to toggle solely between Bank 0 and Bank 1 with hardware write pacing (`DUMP_WRITE_INDEX_REG`).
+  - Host Frequency Retuning Debouncer:
+    - Implemented background worker thread (`esp32_tuner_worker`) with condition variable and 50 ms debounce delay in `host/server/rtl_tcp_server.c`.
+    - Coalesces high-frequency mouse-wheel scroll events from SDR++ into discrete, spaced commands without blocking the main event loop or overflowing UART.
+  - Verification & Signal Analysis Tooling:
+    - Added [`scripts/test_scroll_debounce.py`](file:///home/benland100/Desktop/wifisdr/scripts/test_scroll_debounce.py) simulating rapid 50-event frequency scrolling and verifying live Gaussian RF noise statistics.
+    - Added [`esp32/run_idf.sh`](file:///home/benland100/Desktop/wifisdr/esp32/run_idf.sh) and [`scripts/build_host.sh`](file:///home/benland100/Desktop/wifisdr/scripts/build_host.sh).
+* **Artifacts**:
+  - [`esp32/main/capture.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/capture.c)
+  - [`esp32/main/CMakeLists.txt`](file:///home/benland100/Desktop/wifisdr/esp32/main/CMakeLists.txt)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`esp32/run_idf.sh`](file:///home/benland100/Desktop/wifisdr/esp32/run_idf.sh)
+  - [`scripts/build_host.sh`](file:///home/benland100/Desktop/wifisdr/scripts/build_host.sh)
+  - [`scripts/test_scroll_debounce.py`](file:///home/benland100/Desktop/wifisdr/scripts/test_scroll_debounce.py)
+  - [`docs/ESP32S3_RADIO_SDR.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32S3_RADIO_SDR.md)
+* **Verification**:
+  - Firmware flashed via `./esp32/flash.sh --remote 115200`; boots cleanly into `mode=1` (live radio) without crash or reset.
+  - Scroll debounce test verified: blasted 50 tuning events in 203 ms; 7 coalesced commands dispatched, stream remained continuous at ~1.97 MB/s with zero drops or timeouts.
+  - Live RF statistics confirmed: $I_{\text{std}} = 8.86$, $Q_{\text{std}} = 9.39$ Gaussian distribution centered near 0.
 
 ---
 

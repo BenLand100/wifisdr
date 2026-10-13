@@ -18,6 +18,7 @@
 #include "driver/uart.h"
 #include "esp_rom_gpio.h"
 #include "soc/gpio_sig_map.h"
+#include "heap_memory_layout.h"
 
 #define RING_MASK         (LINK_RING_PAIRS - 1u)
 #define SENTINEL          0xA5C33C5Au
@@ -36,7 +37,7 @@ static volatile bool s_streaming_active = false;
 static volatile bool s_start_requested = false;
 static volatile bool s_core1_arm = false;
 static volatile bool s_core1_ready = false;
-static volatile capture_mode_t s_capture_mode = CAPTURE_MODE_FRAMED_RAMP;
+static volatile capture_mode_t s_capture_mode = CAPTURE_MODE_LIVE_RADIO;
 static volatile uint16_t s_static_pin_val = 0;
 static volatile uint32_t s_global_seq = 0;
 
@@ -84,11 +85,12 @@ typedef struct {
 static volatile debug_entry_t s_debug_log[8];
 static volatile uint32_t s_debug_idx = 0;
 
-/* Safe BSS capture buffers that never trample ROM data at 0x3FCED710 */
-static uint32_t s_capture_banks[CAPTURE_BANKS][LINK_RING_PAIRS] __attribute__((aligned(16)));
+/* Reserve hardware capture SRAM regions: Bank 0 (0x3FCB0000) and Bank 1 (0x3FCC0000) */
+SOC_RESERVE_MEMORY_REGION(CAPTURE_BANK_BASE, CAPTURE_BANK_BASE + 0x20000, capture_sram);
 
+/* Map bank_ptr directly to hardware capture SRAM buffers */
 static inline uint32_t *bank_ptr(unsigned b) {
-    return &s_capture_banks[b][0];
+    return (uint32_t *)(CAPTURE_BANK_BASE + (b & 1) * 0x10000);
 }
 
 static inline void memory_barrier(void) {
@@ -112,44 +114,10 @@ static inline uint32_t timer_tick(void) {
     return REG_READ(SYSTIMER_UNIT0_VALUE_LO_REG);
 }
 
-static void fill_sentinels(unsigned b, unsigned at, unsigned count) {
-    uint32_t *p = bank_ptr(b);
-    for (unsigned i = 0; i < count; i++) {
-        p[(at + i) & RING_MASK] = SENTINEL;
-    }
-    memory_barrier();
-}
-
 static void stop_writer(void) {
     REG_WRITE(DUMP_CTRL_REG, DUMP_CTRL_CIRCULAR);
     memory_barrier();
     REG_WRITE(DUMP_BANK_SELECT_REG, REG_READ(DUMP_BANK_SELECT_REG) & ~15u);
-}
-
-static unsigned find_first_written(unsigned b, unsigned probe) {
-    const uint32_t *p = bank_ptr(b);
-    if (p[(probe + START_GUARD - 1) & RING_MASK] == SENTINEL) return START_GUARD;
-    unsigned lo = 0, hi = START_GUARD - 1;
-    while (lo < hi) {
-        unsigned mid = (lo + hi) / 2;
-        if (p[(probe + mid) & RING_MASK] == SENTINEL) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo;
-}
-
-static unsigned find_end(unsigned b, unsigned write_index, unsigned guard) {
-    const uint32_t *p = bank_ptr(b);
-    unsigned origin = s_ring.end_probe[b];
-    unsigned offset = (write_index - origin) & RING_MASK;
-    if (offset >= guard || p[(origin + guard - 1) & RING_MASK] != SENTINEL) return NOT_FOUND;
-    unsigned lo = offset, hi = guard - 1;
-    while (lo < hi) {
-        unsigned mid = (lo + hi) / 2;
-        if (p[(origin + mid) & RING_MASK] == SENTINEL) hi = mid;
-        else lo = mid + 1;
-    }
-    return (origin + lo) & RING_MASK;
 }
 
 static void prepare_descriptor(unsigned lane, unsigned b, unsigned first, unsigned count, unsigned sequence) {
@@ -217,6 +185,9 @@ static void handle_char(char ch) {
             if (strcmp(cmd_buf, "PING") == 0) {
                 send_response("PONG\n");
             } else if (strcmp(cmd_buf, "START") == 0) {
+                if (s_capture_mode == CAPTURE_MODE_STANDBY || s_capture_mode == CAPTURE_MODE_FRAMED_RAMP) {
+                    s_capture_mode = CAPTURE_MODE_LIVE_RADIO;
+                }
                 send_response("OK: START\n");
                 s_start_requested = true;
             } else if (strcmp(cmd_buf, "STOP") == 0) {
@@ -328,7 +299,7 @@ void capture_init(void) {
     s_ring.max_bank_age = MAX_BANK_AGE_PAIRS / 5u; // 80 MSPS default
     s_ring.switch_settle = 48u;
 
-    for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
+    for (unsigned b = 0; b < 2; b++) {
         uint32_t *p = bank_ptr(b);
         for (unsigned k = 0; k < LINK_RING_PAIRS; k++) {
             uint32_t i_samp = k & 0x3FFu;
@@ -338,7 +309,7 @@ void capture_init(void) {
     }
 
     s_streaming_active = false;
-    s_capture_mode = CAPTURE_MODE_FRAMED_RAMP;
+    s_capture_mode = CAPTURE_MODE_LIVE_RADIO;
     s_static_pin_val = 0;
     link_gpio_set_mode(false);
     link_gpio_write_all(0);
@@ -390,12 +361,12 @@ void capture_stop(void) {
  * Alternating Ping-Pong Lane Execution Engine
  */
 static void run_alternating_lane(unsigned lane, uint32_t base_cycle, void (*transmit)(tx_descriptor_t *)) {
-    unsigned b = lane; // Lane 0 starts at Bank 0; Lane 1 starts at Bank 1
     uint32_t target_cycle = base_cycle;
+    unsigned my_bank = lane;       /* Lane 0 uses Bank 0; Lane 1 uses Bank 1 */
+    unsigned next_bank = 1 - lane; /* Opposite bank for hardware ping-pong */
 
-    for (unsigned unit = 0; s_streaming_active; unit++, b ^= 2) {
+    for (unsigned unit = 0; s_streaming_active; unit++) {
         unsigned sequence = unit * 2 + lane;
-        unsigned next = (b + 1) & 3;
 
         if (lane == 0) {
             poll_uart_commands();
@@ -426,7 +397,7 @@ static void run_alternating_lane(unsigned lane, uint32_t base_cycle, void (*tran
 
         if (s_capture_mode == CAPTURE_MODE_FRAMED_RAMP) {
             uint32_t first = (sequence * LINK_MIN_PAIRS) & (LINK_RING_PAIRS - 1);
-            prepare_descriptor(lane, b, first, LINK_MIN_PAIRS, sequence);
+            prepare_descriptor(lane, my_bank, first, LINK_MIN_PAIRS, sequence);
 
             /* Inter-lane rendezvous: wait for authorization from the other lane */
             while (s_ring.lane_auth[lane] < sequence && s_streaming_active) {
@@ -450,7 +421,7 @@ static void run_alternating_lane(unsigned lane, uint32_t base_cycle, void (*tran
                 s_debug_log[idx].lane = (uint8_t)lane;
                 s_debug_log[idx].unit = unit;
                 s_debug_log[idx].seq = sequence;
-                s_debug_log[idx].b = b;
+                s_debug_log[idx].b = my_bank;
                 s_debug_log[idx].first = first;
                 s_debug_log[idx].target = target_cycle - base_cycle;
                 s_debug_log[idx].start_time = cpu_cycles() - base_cycle;
@@ -465,49 +436,41 @@ static void run_alternating_lane(unsigned lane, uint32_t base_cycle, void (*tran
         }
 
         /* Live Radio Mode */
-        while (!s_ring.valid[b] && s_streaming_active) {
+        /* Inter-lane rendezvous: wait for authorization from the other lane */
+        while (s_ring.lane_auth[lane] < sequence && s_streaming_active) {
             if (lane == 0) poll_uart_commands();
+            else __asm__ volatile("nop");
         }
         if (!s_streaming_active) break;
-        s_ring.valid[b] = 0;
 
-        /* 1. Prepare sentinels in next bank */
-        unsigned probe = (s_ring.start[b] + LINK_THRESHOLD_PAIRS) & RING_MASK;
-        unsigned end_probe = (probe + LINK_THRESHOLD_PAIRS) & RING_MASK;
-        fill_sentinels(next, probe, START_GUARD);
-        fill_sentinels(next, end_probe, END_GUARD);
-        s_ring.start_probe[next] = probe;
-        s_ring.end_probe[next] = end_probe;
-
-        /* 2. Wait for hardware dump threshold */
+        /* Wait until my bank has accumulated LINK_THRESHOLD_PAIRS (15360) samples */
         unsigned write_index;
         do {
             write_index = REG_READ(DUMP_WRITE_INDEX_REG) & RING_MASK;
             if (!s_streaming_active) break;
-        } while (((write_index - s_ring.start[b]) & RING_MASK) < LINK_THRESHOLD_PAIRS);
+            if (lane == 0) poll_uart_commands();
+        } while (((write_index - s_ring.start[my_bank]) & RING_MASK) < LINK_THRESHOLD_PAIRS);
         if (!s_streaming_active) break;
 
-        /* 3. Switch writer to next bank */
-        REG_WRITE(DUMP_BANK_SELECT_REG, (REG_READ(DUMP_BANK_SELECT_REG) & ~15u) | (1u << next));
+        /* Switch hardware dump engine to the opposite bank */
+        REG_WRITE(DUMP_BANK_SELECT_REG, (REG_READ(DUMP_BANK_SELECT_REG) & ~15u) | (1u << next_bank));
         memory_barrier();
 
-        /* 4. Settle & find end of unit */
-        wait_cycles(s_ring.switch_settle);
-        unsigned end = find_end(b, write_index, sequence ? END_GUARD : (LINK_RING_PAIRS - LINK_THRESHOLD_PAIRS));
-        if (end == NOT_FOUND) end = (write_index + 16) & RING_MASK;
-
-        unsigned probe_at = sequence ? s_ring.start_probe[b] : 0;
-        unsigned skip = find_first_written(b, probe_at);
-        unsigned first = (probe_at + skip) & RING_MASK;
+        unsigned end = write_index;
+        unsigned first = s_ring.start[my_bank];
         unsigned count = (end - first) & RING_MASK;
         if (count < LINK_MIN_PAIRS || count > LINK_MAX_PAIRS) count = LINK_THRESHOLD_PAIRS;
 
-        s_ring.start[next] = end;
+        /* Opposite bank starts accumulating samples from this end pointer */
+        s_ring.start[next_bank] = end;
         memory_barrier();
-        s_ring.valid[next] = 1;
 
-        /* 5. Prepare descriptor and stream */
-        prepare_descriptor(lane, b, first, count, sequence);
+        /* Authorize opposite lane for the next sequence */
+        s_ring.lane_auth[1 - lane] = sequence + 1;
+        memory_barrier();
+
+        /* Prepare descriptor for my bank and transmit */
+        prepare_descriptor(lane, my_bank, first, count, sequence);
         transmit(&s_ring.tx[lane]);
 
         s_global_seq = sequence;
@@ -564,7 +527,7 @@ void capture_core0_run(void) {
             default: {
                 link_gpio_set_mode(true);
                 if (s_capture_mode == CAPTURE_MODE_FRAMED_RAMP) {
-                    for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
+                    for (unsigned b = 0; b < 2; b++) {
                         uint32_t *p = bank_ptr(b);
                         for (unsigned k = 0; k < LINK_RING_PAIRS; k++) {
                             uint32_t i_samp = k & 0x3FFu;
@@ -572,20 +535,15 @@ void capture_core0_run(void) {
                             p[k] = (q_samp << 10) | i_samp;
                         }
                     }
-                } else {
-                    for (unsigned b = 0; b < CAPTURE_BANKS; b++) {
-                        fill_sentinels(b, 0, LINK_RING_PAIRS);
-                    }
                 }
                 s_ring.start[0] = 0;
-                s_ring.end_probe[0] = LINK_THRESHOLD_PAIRS;
-                s_ring.valid[0] = 1;
-                s_ring.valid[1] = 0;
+                s_ring.start[1] = 0;
 
                 if (s_capture_mode == CAPTURE_MODE_LIVE_RADIO) {
                     REG_WRITE(DUMP_CONFIG_REG, DUMP_CONFIG_IQ);
                     REG_WRITE(DUMP_BANK_SELECT_REG, 1u); // Route to Bank 0
                     REG_WRITE(DUMP_CTRL_REG, DUMP_CTRL_CIRCULAR | DUMP_CTRL_RUN);
+                    s_ring.start[0] = REG_READ(DUMP_WRITE_INDEX_REG) & RING_MASK;
                 }
 
                 /* 1. Arm Core 1 and wait for it to acknowledge spinning */

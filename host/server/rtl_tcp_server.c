@@ -51,6 +51,13 @@ typedef struct {
     uint32_t current_rate_hz;
     int current_gain_tenth_db;
     pthread_mutex_t uart_mutex;
+
+    /* Frequency tuning debouncer state */
+    uint32_t target_freq_hz;
+    bool freq_update_pending;
+    pthread_mutex_t tune_mutex;
+    pthread_cond_t tune_cond;
+    pthread_t tune_th;
 } server_ctx_t;
 
 #include <termios.h>
@@ -116,14 +123,57 @@ static void send_esp32_cmd(server_ctx_t *ctx, const char *cmd) {
     printf("[ESP32-CMD] %s\n", cmd);
 }
 
+/* Background worker thread that debounces rapid frequency tuning commands (e.g. mouse scrolling) */
+static void *esp32_tuner_worker(void *arg) {
+    server_ctx_t *ctx = (server_ctx_t *)arg;
+    uint32_t last_applied_freq = 0;
+
+    while (g_running) {
+        uint32_t freq_to_tune = 0;
+        pthread_mutex_lock(&ctx->tune_mutex);
+        while (g_running && !ctx->freq_update_pending) {
+            pthread_cond_wait(&ctx->tune_cond, &ctx->tune_mutex);
+        }
+        if (!g_running) {
+            pthread_mutex_unlock(&ctx->tune_mutex);
+            break;
+        }
+
+        /* Debounce window: wait 50ms while absorbing intermediate frequency updates */
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 50000000; // 50 ms
+        if (ts.tv_nsec >= 1000000000) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000;
+        }
+        pthread_cond_timedwait(&ctx->tune_cond, &ctx->tune_mutex, &ts);
+
+        freq_to_tune = ctx->target_freq_hz;
+        ctx->freq_update_pending = false;
+        pthread_mutex_unlock(&ctx->tune_mutex);
+
+        if (freq_to_tune != last_applied_freq && freq_to_tune > 0) {
+            char cmd_buf[64];
+            snprintf(cmd_buf, sizeof(cmd_buf), "FREQ %u", freq_to_tune);
+            send_esp32_cmd(ctx, cmd_buf);
+            last_applied_freq = freq_to_tune;
+            ctx->current_freq_hz = freq_to_tune;
+        }
+    }
+    return NULL;
+}
+
 static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param) {
     char cmd_buf[64];
     switch (cmd) {
         case 0x01: /* Set Center Frequency */
-            ctx->current_freq_hz = param;
-            printf("[rtl_tcp] Set frequency: %u Hz (%.3f MHz)\n", param, param / 1e6);
-            snprintf(cmd_buf, sizeof(cmd_buf), "FREQ %u", param);
-            send_esp32_cmd(ctx, cmd_buf);
+            printf("[rtl_tcp] Set frequency request: %u Hz (%.3f MHz)\n", param, param / 1e6);
+            pthread_mutex_lock(&ctx->tune_mutex);
+            ctx->target_freq_hz = param;
+            ctx->freq_update_pending = true;
+            pthread_cond_signal(&ctx->tune_cond);
+            pthread_mutex_unlock(&ctx->tune_mutex);
             break;
         case 0x02: /* Set Sample Rate */
             ctx->current_rate_hz = param;
@@ -386,6 +436,8 @@ int main(int argc, char *argv[]) {
     server_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
     pthread_mutex_init(&ctx.uart_mutex, NULL);
+    pthread_mutex_init(&ctx.tune_mutex, NULL);
+    pthread_cond_init(&ctx.tune_cond, NULL);
     ctx.port = RTL_TCP_DEFAULT_PORT;
     ctx.bind_addr = "0.0.0.0";
     ctx.esp32_uart_fd = -1;
@@ -427,6 +479,8 @@ int main(int argc, char *argv[]) {
             pthread_t uart_th;
             pthread_create(&uart_th, NULL, esp32_uart_reader, &ctx);
             pthread_detach(uart_th);
+
+            pthread_create(&ctx.tune_th, NULL, esp32_tuner_worker, &ctx);
         } else {
             fprintf(stderr, "Warning: Could not open ESP32 UART device %s\n", uart_dev);
         }
@@ -493,7 +547,13 @@ int main(int argc, char *argv[]) {
     }
 
     close(server_fd);
-    if (ctx.esp32_uart_fd >= 0) close(ctx.esp32_uart_fd);
+    if (ctx.esp32_uart_fd >= 0) {
+        pthread_mutex_lock(&ctx.tune_mutex);
+        pthread_cond_signal(&ctx.tune_cond);
+        pthread_mutex_unlock(&ctx.tune_mutex);
+        pthread_join(ctx.tune_th, NULL);
+        close(ctx.esp32_uart_fd);
+    }
     dma_ring_stop(&ctx.ring);
     dma_ring_close(&ctx.ring);
     wifisdr_ctrl_close(&ctx.ctrl);

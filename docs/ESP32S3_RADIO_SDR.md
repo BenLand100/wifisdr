@@ -41,18 +41,18 @@ The ESP32-S3 contains an undocumented hardware diagnostic/debug engine in its Wi
 
 ---
 
-## 3. Four-Bank Rotating SRAM Buffer & Alternating Lane Ping-Pong
+## 3. Two-Bank Rotating SRAM Buffer & Alternating Lane Ping-Pong
 
-At 320 MB/s inflow, CPU cores cannot process samples in-place without collision. The acquisition architecture uses **four rotating 64 KiB SRAM buffers** (16,384 sample pairs per bank):
+At 320 MB/s inflow, CPU cores cannot process samples in-place without collision. The acquisition architecture uses **two alternating 64 KiB SRAM buffers** (16,384 sample pairs per bank):
 
-* **Bank 0 & Bank 2**: Serviced exclusively by **Core 0** (transmitted over **Lane 0** as Even sequence numbers).
-* **Bank 1 & Bank 3**: Serviced exclusively by **Core 1** (transmitted over **Lane 1** as Odd sequence numbers).
+* **Bank 0 (`0x3FCB0000`)**: Serviced exclusively by **Core 0** (transmitted over **Lane 0** as Even sequence numbers).
+* **Bank 1 (`0x3FCC0000`)**: Serviced exclusively by **Core 1** (transmitted over **Lane 1** as Odd sequence numbers).
 * **Alternating Time-Slice (Ping-Pong)**:
-  * When Bank 0 fills, the ADC dump engine switches to Bank 1.
-  * Core 0 transmits Bank 0 on Lane 0 (~190 µs). Meanwhile, Bank 1 is filling up.
-  * When Bank 1 fills, Core 1 transmits Bank 1 on Lane 1.
-  * While Core 1 transmits on Lane 1, **Core 0 is idle** (~200 µs), giving it plenty of slack to service UART commands, poll status, and prepare Bank 2 without stalling.
-  * This ping-pong cadence provides continuous gapless acquisition with **50% CPU duty cycle** per core.
+  * When Bank 0 fills (15,360 samples = 192 µs), the ADC dump engine switches to Bank 1 via `DUMP_BANK_SELECT_REG`.
+  * Core 0 transmits Bank 0 on Lane 0 (~364 µs). Meanwhile, Bank 1 is filling up.
+  * When Bank 1 fills (192 µs later), Core 1 switches the ADC dump engine back to Bank 0 and transmits Bank 1 on Lane 1.
+  * While Core 1 transmits on Lane 1, **Core 0 has finished transmitting Unit 0** (364 µs < 384 µs), giving it idle slack time to service UART commands, poll status, and prepare for the next unit without stalling.
+  * **Inter-Lane Rendezvous (`lane_auth`)**: Sequence order is strictly enforced via shared atomic sequence authorization (`s_ring.lane_auth[lane]`), ensuring synchronized, gapless transmission.
 
 ---
 
@@ -88,12 +88,15 @@ Because the ESP32 CPU is 100% busy in the transmit loop and bit-banging an addit
 
 ## 6. SRAM Bank Contention & Memory Placement
 
-During testing of this technique, random instruction/data stalls occurred when both cores accessed the same internal SRAM memory bank simultaneously. A single stall derails the cycle-accurate output loop and breaks FPGA link synchronization.
+During testing, memory corruption and bus stalls occurred when both cores or peripherals accessed conflicting internal SRAM memory banks.
 
-* **Mitigation**: A dedicated linker script (`memory.ld`) strictly maps:
-  * Core 0 code and local stack into SRAM Bank 0 / 1 (`0x40380000`)
-  * Core 1 code and local stack into SRAM Bank 2 / 3 (`0x40378000`)
-  * Hardware sample dump buffers into dedicated, non-overlapping SRAM regions (`0x3FCB0000`–`0x3FCEFFFF`)
+* **Root Cause**:
+  * In the ESP32-S3 memory architecture, SRAM Bank 2 (`0x3FCD0000`) and Bank 3 (`0x3FCE0000`) overlap with the FreeRTOS heap, Task Control Blocks (TCBs), and ESP-IDF ROM data (`0x3FCED710`).
+  * Routing the hardware dump engine to Banks 2 and 3 obliterated FreeRTOS memory, triggering CPU resets (`rst:0xc (RTC_SW_CPU_RST)`).
+* **Mitigation & Invariants**:
+  * **2-Bank Isolation**: The acquisition engine routes only between physical Bank 0 (`0x3FCB0000`) and Bank 1 (`0x3FCC0000`). Banks 2 and 3 are never selected by `DUMP_BANK_SELECT_REG`.
+  * **Dynamic Heap Reservation**: `SOC_RESERVE_MEMORY_REGION(0x3FCB0000, 0x3FCD0000, capture_sram)` excludes the 128 KiB capture area from the ESP-IDF heap allocator.
+  * **Per-Core Bank Assignment**: Core 0 reads strictly from Bank 0, while Core 1 reads strictly from Bank 1.
 
 ---
 
@@ -203,6 +206,12 @@ When an SDR application (e.g., SDR++, GQRX, GNU Radio) tunes the frequency via `
   4. Pacing cycle reference `target_cycle` is immediately resynchronized:
      $$\text{target\_cycle} = \text{cpu\_cycles}()$$
      This prevents Core 0 from bursting queued frames to catch up after the 10 ms calibration pause, maintaining smooth, continuous 80 MSPS transmission without FIFO overflow or link dropouts.
+
+### 5. High-Rate Retune Debouncing (`rtl_tcp_server`)
+When a user scrolls the mouse wheel across the waterfall or frequency bar in SDR applications (such as SDR++), dozens of `0x01` frequency change commands can be issued in a fraction of a second.
+* **Problem**: The ESP32 512-step capacitor sweep takes ~10–15 ms per retune. Bombarding UART with back-to-back `FREQ` commands causes UART RX FIFO overflows and prevents PLL lock.
+* **Solution**: A dedicated background worker thread (`esp32_tuner_worker`) in `rtl_tcp_server` buffers the requested frequency under a mutex condition variable and implements a **50 ms debounce delay window**.
+* Intermediate scroll ticks coalesce seamlessly into the latest target frequency, ensuring the physical ESP32 RF PLL is tuned only once scrolling pauses, preserving link stability and responsive waterfall interactivity.
 
 ---
 
