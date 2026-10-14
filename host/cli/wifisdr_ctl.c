@@ -312,11 +312,13 @@ int main(int argc, char *argv[]) {
         printf(" CRC Status:          %s\n", diag.crc_mismatch ? "ERROR DETECTED" : "OK (All CRCs match)");
         uint8_t cur_decim = 1;
         wifisdr_ctrl_get_decim(&ctrl, &cur_decim);
-        double eff_rate = 80.0 / (cur_decim ? cur_decim : 1);
+        double base_rate = (diag.current_mode == WIFISDR_MODE_LIVE) ? 60.0 : 80.0;
+        double eff_rate = base_rate / (cur_decim ? cur_decim : 1);
 
         printf(" Active Pattern Mode: %s\n", mode_str);
         printf(" Rate Clock Divider:  %u\n", (unsigned)diag.rate_div);
-        printf(" Hardware Decimation: %ux (Effective Rate: %.2f MSPS)\n", (unsigned)cur_decim, eff_rate);
+        printf(" Hardware Decimation: %ux (Effective Rate: %.2f MSPS, Base: %.1f MSPS)\n",
+               (unsigned)cur_decim, eff_rate, base_rate);
         printf(" Physical Pins (0x10): 0x%04X (Lane 1: 0x%02X, Lane 0: 0x%02X)\n",
                (unsigned)diag.raw_pins, (unsigned)((diag.raw_pins >> 8) & 0xFF), (unsigned)(diag.raw_pins & 0xFF));
         printf(" Frame Counter:       %u frames (%llu bytes)\n",

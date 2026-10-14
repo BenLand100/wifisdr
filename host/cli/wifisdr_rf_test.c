@@ -280,7 +280,7 @@ static int test_live_rf_signal(dma_ring_t *ring, wifisdr_ctrl_t *ctrl) {
     printf("[RF-TEST 4/4] Live RF Noise & Over-the-Air Signal Validation...\n");
 
     wifisdr_ctrl_set_mode(ctrl, WIFISDR_MODE_LIVE, 0);
-    wifisdr_ctrl_set_decim(ctrl, 32); /* 32x decimation = 2.5 MSPS standard client rate */
+    wifisdr_ctrl_set_decim(ctrl, 24); /* 24x decimation = 2.5 MSPS standard client rate from 60 MSPS */
     wifisdr_ctrl_reset(ctrl);
     usleep(10000);
 
@@ -407,7 +407,7 @@ int main(int argc, char *argv[]) {
 
     /* Restore clean idle state */
     wifisdr_ctrl_set_mode(&ctrl, WIFISDR_MODE_LIVE, 0);
-    wifisdr_ctrl_set_decim(&ctrl, 32);
+    wifisdr_ctrl_set_decim(&ctrl, 24);
     wifisdr_ctrl_reset(&ctrl);
 
     dma_ring_stop(&ring);

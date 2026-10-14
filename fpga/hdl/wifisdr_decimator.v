@@ -1,13 +1,19 @@
 // ==============================================================================
 // WiFiSDR Multi-Rate PL Decimator & Anti-Aliasing Boxcar Filter
-// Downsamples 80 MSPS input stream to selectable standard rates:
-//   - Rate 1 / 0: Bypass (80.0 MSPS, 1:1)
-//   - Rate 2    : 40.0 MSPS (2:1 decimation, 1-bit shift)
-//   - Rate 4    : 20.0 MSPS (4:1 decimation, 2-bit shift)
-//   - Rate 8    : 10.0 MSPS (8:1 decimation, 3-bit shift)
-//   - Rate 16   :  5.0 MSPS (16:1 decimation, 4-bit shift)
-//   - Rate 32   :  2.5 MSPS (32:1 decimation, 5-bit shift)
-//   - Rate 64   : 1.25 MSPS (64:1 decimation, 6-bit shift)
+// Downsamples incoming physical stream (60.0 MSPS or test modes) to selectable standard rates:
+//   - Rate 1 / 0: Bypass (60.0 MSPS / full speed)
+//   - Rate 2    : 30.0 MSPS (2:1 decimation)
+//   - Rate 3    : 20.0 MSPS (3:1 decimation)
+//   - Rate 4    : 15.0 MSPS (4:1 decimation)
+//   - Rate 6    : 10.0 MSPS (6:1 decimation)
+//   - Rate 8    :  7.5 MSPS (8:1 decimation)
+//   - Rate 12   :  5.0 MSPS (12:1 decimation)
+//   - Rate 16   : 3.75 MSPS (16:1 decimation)
+//   - Rate 24   :  2.5 MSPS (24:1 decimation)
+//   - Rate 30   :  2.0 MSPS (30:1 decimation)
+//   - Rate 32   : 1.875 MSPS (32:1 decimation)
+//   - Rate 60   :  1.0 MSPS (60:1 decimation)
+//   - Rate 64   : 0.9375 MSPS (64:1 decimation)
 //
 // Automatically manages 16,384-sample packet boundaries (TLAST) so AXI DMA
 // S2MM Scatter-Gather descriptors always receive exact 64 KiB frames.
@@ -19,12 +25,12 @@ module wifisdr_decimator (
     input  wire        clk,
     input  wire        reset,
 
-    // Input Stream (80 MSPS @ 120 MHz clk domain)
+    // Input Stream (up to 80 MSPS @ 120 MHz clk domain)
     input  wire [31:0] in_data,       // {in_q[15:0], in_i[15:0]}
     input  wire        in_valid,
 
     // Decimation Control (from AXI-Lite CR[23:16])
-    input  wire [7:0]  cfg_decim_rate, // 1=80M, 2=40M, 4=20M, 8=10M, 16=5M, 32=2.5M, 64=1.25M
+    input  wire [7:0]  cfg_decim_rate, // 1..64 integer decimation factor
 
     // Decimated Output Stream (to wifisdr_axis_out)
     output reg  [31:0] out_data,
@@ -35,21 +41,86 @@ module wifisdr_decimator (
     wire signed [15:0] in_sample_i = in_data[15:0];
     wire signed [15:0] in_sample_q = in_data[31:16];
 
-    // Decode decimation factor and shift amount
-    reg [6:0] decim_m;
-    reg [2:0] shift_bits;
-    reg       is_bypass;
+    // Decode decimation factor and Q16 reciprocal
+    reg [6:0]  decim_m;
+    reg [16:0] recip_q16;
+    reg        is_bypass;
 
     always @(*) begin
-        case (cfg_decim_rate)
-            8'd2:    begin decim_m = 7'd2;   shift_bits = 3'd1; is_bypass = 1'b0; end
-            8'd4:    begin decim_m = 7'd4;   shift_bits = 3'd2; is_bypass = 1'b0; end
-            8'd8:    begin decim_m = 7'd8;   shift_bits = 3'd3; is_bypass = 1'b0; end
-            8'd16:   begin decim_m = 7'd16;  shift_bits = 3'd4; is_bypass = 1'b0; end
-            8'd32:   begin decim_m = 7'd32;  shift_bits = 3'd5; is_bypass = 1'b0; end
-            8'd64:   begin decim_m = 7'd64;  shift_bits = 3'd6; is_bypass = 1'b0; end
-            default: begin decim_m = 7'd1;   shift_bits = 3'd0; is_bypass = 1'b1; end // 0 or 1 = bypass
-        endcase
+        if (cfg_decim_rate <= 8'd1 || cfg_decim_rate > 8'd64) begin
+            decim_m   = 7'd1;
+            recip_q16 = 17'd65536;
+            is_bypass = 1'b1;
+        end else begin
+            decim_m   = cfg_decim_rate[6:0];
+            is_bypass = 1'b0;
+            case (cfg_decim_rate[6:0])
+                7'd2:  recip_q16 = 17'd32768;
+                7'd3:  recip_q16 = 17'd21845;
+                7'd4:  recip_q16 = 17'd16384;
+                7'd5:  recip_q16 = 17'd13107;
+                7'd6:  recip_q16 = 17'd10923;
+                7'd7:  recip_q16 = 17'd9362;
+                7'd8:  recip_q16 = 17'd8192;
+                7'd9:  recip_q16 = 17'd7282;
+                7'd10: recip_q16 = 17'd6554;
+                7'd11: recip_q16 = 17'd5958;
+                7'd12: recip_q16 = 17'd5461;
+                7'd13: recip_q16 = 17'd5041;
+                7'd14: recip_q16 = 17'd4681;
+                7'd15: recip_q16 = 17'd4369;
+                7'd16: recip_q16 = 17'd4096;
+                7'd17: recip_q16 = 17'd3855;
+                7'd18: recip_q16 = 17'd3641;
+                7'd19: recip_q16 = 17'd3449;
+                7'd20: recip_q16 = 17'd3277;
+                7'd21: recip_q16 = 17'd3121;
+                7'd22: recip_q16 = 17'd2979;
+                7'd23: recip_q16 = 17'd2849;
+                7'd24: recip_q16 = 17'd2731;
+                7'd25: recip_q16 = 17'd2621;
+                7'd26: recip_q16 = 17'd2521;
+                7'd27: recip_q16 = 17'd2427;
+                7'd28: recip_q16 = 17'd2341;
+                7'd29: recip_q16 = 17'd2260;
+                7'd30: recip_q16 = 17'd2185;
+                7'd31: recip_q16 = 17'd2114;
+                7'd32: recip_q16 = 17'd2048;
+                7'd33: recip_q16 = 17'd1986;
+                7'd34: recip_q16 = 17'd1928;
+                7'd35: recip_q16 = 17'd1872;
+                7'd36: recip_q16 = 17'd1820;
+                7'd37: recip_q16 = 17'd1771;
+                7'd38: recip_q16 = 17'd1725;
+                7'd39: recip_q16 = 17'd1680;
+                7'd40: recip_q16 = 17'd1638;
+                7'd41: recip_q16 = 17'd1598;
+                7'd42: recip_q16 = 17'd1560;
+                7'd43: recip_q16 = 17'd1524;
+                7'd44: recip_q16 = 17'd1489;
+                7'd45: recip_q16 = 17'd1456;
+                7'd46: recip_q16 = 17'd1425;
+                7'd47: recip_q16 = 17'd1394;
+                7'd48: recip_q16 = 17'd1365;
+                7'd49: recip_q16 = 17'd1337;
+                7'd50: recip_q16 = 17'd1311;
+                7'd51: recip_q16 = 17'd1285;
+                7'd52: recip_q16 = 17'd1260;
+                7'd53: recip_q16 = 17'd1237;
+                7'd54: recip_q16 = 17'd1214;
+                7'd55: recip_q16 = 17'd1192;
+                7'd56: recip_q16 = 17'd1170;
+                7'd57: recip_q16 = 17'd1150;
+                7'd58: recip_q16 = 17'd1130;
+                7'd59: recip_q16 = 17'd1111;
+                7'd60: recip_q16 = 17'd1092;
+                7'd61: recip_q16 = 17'd1074;
+                7'd62: recip_q16 = 17'd1057;
+                7'd63: recip_q16 = 17'd1040;
+                7'd64: recip_q16 = 17'd1024;
+                default: recip_q16 = 17'd65536;
+            endcase
+        end
     end
 
     // 24-bit signed accumulators (supports up to 64 sums of 16-bit values without overflow)
@@ -65,8 +136,14 @@ module wifisdr_decimator (
 
     wire signed [23:0] next_sum_i = acc_i + ext_i;
     wire signed [23:0] next_sum_q = acc_q + ext_q;
-    wire signed [15:0] next_avg_i = next_sum_i >>> shift_bits;
-    wire signed [15:0] next_avg_q = next_sum_q >>> shift_bits;
+
+    // Q16 reciprocal multiplication and symmetric rounding
+    wire signed [41:0] prod_i = next_sum_i * $signed({1'b0, recip_q16});
+    wire signed [41:0] prod_q = next_sum_q * $signed({1'b0, recip_q16});
+    wire signed [41:0] rounded_i = prod_i + 42'sd32768;
+    wire signed [41:0] rounded_q = prod_q + 42'sd32768;
+    wire signed [15:0] next_avg_i = rounded_i[31:16];
+    wire signed [15:0] next_avg_q = rounded_q[31:16];
 
     always @(posedge clk) begin
         if (reset) begin
@@ -83,7 +160,7 @@ module wifisdr_decimator (
 
             if (in_valid) begin
                 if (is_bypass) begin
-                    // Bypass mode (80 MSPS): Pass through directly
+                    // Bypass mode: Pass through directly
                     out_data  <= in_data;
                     out_valid <= 1'b1;
                     sub_cnt   <= 7'd0;

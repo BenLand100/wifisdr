@@ -81,6 +81,9 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      │
      ▼
   [Step 18] Hardware Radio Signal Verification Test Suite & Decimation Alignment (Completed)
+     │
+     ▼
+  [Step 19] Physical 60 MSPS Baseband Alignment & DSP48 Q16 Multi-Rate Decimation (Completed)
 ```
 
 ---
@@ -677,6 +680,47 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
     - Test 3 (Gain Scaling): `[PASS]` (Monotonic RMS scaling across 10..55)
     - Test 4 (Live RF Signal): `[PASS]` (327,680 samples, $I_{\text{std}} = 295.6$, $Q_{\text{std}} = 294.6$, 0.02% stuck pairs)
     - Overall Radio Health Status: **`[VERIFIED]`**.
+
+---
+
+### Step 19: Physical 60 MSPS Baseband Alignment & DSP48 Q16 Multi-Rate Decimation
+* **Status**: Completed
+* **Goal**: Eliminate SDR++ stuttering, choppiness, and sample starvation across all bandwidths by harmonizing the physical ESP32-S3 baseband ADC rate (60.000 MSPS) with the FPGA decimator and `rtl_tcp_server`, delivering 100.0% accurate sample rates.
+* **Key Tasks**:
+  - Empirical Rate Inflow Root Cause Analysis:
+    - Proved that the ESP32-S3 Wi-Fi ADC hardware dump engine in `CAPTURE_MODE_LIVE_RADIO` writes into SRAM at **60.000 MSPS** (40 MHz crystal $\times 1.5$), not 80 MSPS.
+    - Proved that assuming 80 MSPS in `rtl_tcp_server` forced decimation factors ($32\times$ for 2.5 MSPS, $8\times$ for 10 MSPS, $4\times$ for 20 MSPS) that caused an exact **25% sample starvation deficit**, emptying SDR++ client buffers and creating bandwidth-proportional audio silence.
+  - DSP48E1 Q16 Reciprocal Multi-Rate Decimator (`wifisdr_decimator.v`):
+    - Upgraded from restricted power-of-two bit shifts to arbitrary integer decimation ($M \in [1..64]$) using a Q16 reciprocal multiplier ($65536 / M$) with symmetric rounding:
+      $$\text{avg} = ((\text{next\_sum} \times \text{recip\_q16}) + 32,768) \gg 16$$
+    - Synthesizes directly into two DSP48E1 slices ($C + A \times B$), meeting 120 MHz timing with zero latency penalty and $< 0.024\%$ ($< 0.002\text{ dB}$) gain error.
+    - Preserves 16,384-sample packet boundaries (`out_last` / `tlast`) for fixed 64 KiB Scatter-Gather DMA descriptors.
+  - Host RTL-TCP Server Alignment (`host/server/rtl_tcp_server.c`):
+    - Set `WIFISDR_RADIO_BASE_RATE_HZ` to `60000000ULL` (60.0 MSPS).
+    - Mapped standard SDR sample rates to exact integer factors:
+      - $20.0\text{ MSPS} \rightarrow 3\times$ ($60 / 3 = 20.000\text{ MSPS}$, 0.00% error)
+      - $10.0\text{ MSPS} \rightarrow 6\times$ ($60 / 6 = 10.000\text{ MSPS}$, 0.00% error)
+      - $5.0\text{ MSPS}  \rightarrow 12\times$ ($60 / 12 = 5.000\text{ MSPS}$, 0.00% error)
+      - $2.5\text{ MSPS}  \rightarrow 24\times$ ($60 / 24 = 2.500\text{ MSPS}$, 0.00% error)
+      - $2.0\text{ MSPS}  \rightarrow 30\times$ ($60 / 30 = 2.000\text{ MSPS}$, 0.00% error)
+      - $1.0\text{ MSPS}  \rightarrow 60\times$ ($60 / 60 = 1.000\text{ MSPS}$, 0.00% error)
+* **Artifacts**:
+  - [`fpga/hdl/wifisdr_decimator.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_decimator.v)
+  - [`fpga/tb/tb_wifisdr_decimator.v`](file:///home/benland100/Desktop/wifisdr/fpga/tb/tb_wifisdr_decimator.v)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`host/cli/wifisdr_ctl.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_ctl.c)
+  - [`host/cli/wifisdr_rf_test.c`](file:///home/benland100/Desktop/wifisdr/host/cli/wifisdr_rf_test.c)
+  - [`docs/FPGA_AND_STREAMING_ARCHITECTURE.md`](file:///home/benland100/Desktop/wifisdr/docs/FPGA_AND_STREAMING_ARCHITECTURE.md)
+  - [`docs/ESP32S3_RADIO_SDR.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32S3_RADIO_SDR.md)
+* **Verification**:
+  - Standalone decimator simulation passed: `./scripts/sim_decim.sh` verified factors 1, 2, 3, 4, 6, 12, 24, 30, 60, 64.
+  - Full pipeline simulation passed: `./scripts/run_sim.sh` verified 61,440 samples with 0 errors.
+  - Bitstream synthesis & implementation closure: WNS = +0.046 ns, WHS = +0.023 ns.
+  - Deployed bitstream to MicroZed (`/mnt/boot/wifisdr.bit` + `/lib/firmware/wifisdr.bit`).
+  - MMCM phase calibrated to 140 steps (~180.0°) with 0 framing errors.
+  - Full RF verification suite (`wifisdr-rf-test`) executed: all 4 tests `[PASS]` (`[VERIFIED]`).
+  - Live RTL-TCP streaming at 2.5 MSPS verified: 4.87 MB/s throughput, 0 drops, 0 timeouts.
+  - Scroll debounce test passed: 50 frequency updates survived with 16.97 MB/s throughput and Gaussian RF noise ($I_{\text{std}} = 15.30, Q_{\text{std}} = 12.81, \text{Mean} \approx 0$).
 
 ---
 

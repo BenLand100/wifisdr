@@ -21,7 +21,7 @@
 #define RTL_TCP_DEFAULT_PORT 1234
 #define RTL_TCP_MAGIC        0x304C5452 /* "RTL0" */
 #define RTLSDR_TUNER_R820T   5
-#define WIFISDR_RADIO_BASE_RATE_HZ 80000000ULL
+#define WIFISDR_RADIO_BASE_RATE_HZ 60000000ULL
 
 
 typedef struct __attribute__((packed)) {
@@ -184,17 +184,13 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
                 uint8_t decim = 1;
                 if (param > 0 && param <= WIFISDR_RADIO_BASE_RATE_HZ) {
                     uint32_t d = (uint32_t)((WIFISDR_RADIO_BASE_RATE_HZ + param / 2) / param);
-                    if (d >= 64) decim = 64;
-                    else if (d >= 32) decim = 32;
-                    else if (d >= 16) decim = 16;
-                    else if (d >= 8)  decim = 8;
-                    else if (d >= 4)  decim = 4;
-                    else if (d >= 2)  decim = 2;
-                    else decim = 1;
+                    if (d > 64) decim = 64;
+                    else if (d < 1) decim = 1;
+                    else decim = (uint8_t)d;
                 }
                 double eff_rate = (double)WIFISDR_RADIO_BASE_RATE_HZ / decim;
-                printf("[rtl_tcp] Configured hardware PL decimation: %ux (Effective rate: %.3f MSPS)\n",
-                       (unsigned)decim, eff_rate / 1e6);
+                printf("[rtl_tcp] Configured hardware PL decimation: %ux (Effective rate: %.3f MSPS, requested: %.3f MSPS)\n",
+                       (unsigned)decim, eff_rate / 1e6, param / 1e6);
                 wifisdr_ctrl_set_decim(&ctx->ctrl, decim);
             }
             break;

@@ -288,6 +288,28 @@ Over the course of developing WiFiSDR, multiple undocumented silicon quirks and 
 * **Root Cause**: The 512-code capacitor trim sweep takes $10 \dots 15\text{ ms}$ per retune. An SDR GUI issuing 50 tuning commands per second floods the ESP32 UART RX FIFO, interrupting the lock loop.
 * **Solution**: `rtl_tcp_server` implements a **50 ms asynchronous debounce delay window** (`esp32_tuner_worker`). Intermediate scroll ticks coalesce seamlessly into the latest frequency, and the physical RF PLL is retuned only once scrolling pauses.
 
+### 7.4 Baseband Physical Sampling Clock Rate (60.000 MSPS vs 80 MSPS)
+* **Symptom**: In SDR++, audio and waterfall playback stutter heavily with cyclic periods of silence whose duration scales directly with selected bandwidth.
+* **Empirical Rate Discovery**:
+  - In synthetic `CAPTURE_MODE_FRAMED_RAMP` paced by CPU cycle counting (46,080 cycles/unit), the dual-lane parallel bus delivers **80.31 MSPS** with zero framing errors, proving the 16-pin GPIO bus and PL depacker easily sustain $>80$ MSPS.
+  - However, in `CAPTURE_MODE_LIVE_RADIO`, the internal hardware ADC dump engine runs autonomously locked to the 40 MHz crystal clock: exactly $40.000\text{ MHz} \times 1.5 = \mathbf{60.000\text{ MSPS}}$.
+  - Measured over 5,000 live frames (76.8 million samples), transmission took exactly 1.277 seconds, confirming $60.14\text{ MSPS}$ (256.0 µs per 15,360-sample unit).
+* **The 25% Starvation Deficit**:
+  - When `rtl_tcp_server` assumed an 80 MSPS base rate and configured power-of-two decimation ($M = 32$ for 2.5 MSPS, $M = 8$ for 10 MSPS, $M = 4$ for 20 MSPS), the actual physical stream emitted from 60 MSPS was:
+    - 2.5 MSPS requested: $60 / 32 = \mathbf{1.875\text{ MSPS}}$ (a **25% sample starvation deficit**).
+    - 10 MSPS requested: $60 / 8 = \mathbf{7.50\text{ MSPS}}$ (a **25% sample starvation deficit**).
+    - 20 MSPS requested: $60 / 4 = \mathbf{15.00\text{ MSPS}}$ (a **25% sample starvation deficit**, 5 MSPS deficit!).
+  - Because SDR clients consume samples at the nominal rate of the selected bandwidth, client ring buffers drained faster than the stream replenished, causing severe cyclical stuttering.
+* **Mathematical Harmony**:
+  - Every standard SDR rate is an exact integer factor of the 60.000 MHz physical baseband clock:
+    - $20.0\text{ MSPS} \rightarrow 3\times$ ($60 / 3 = 20.000\text{ MSPS}$, 0.00% error)
+    - $10.0\text{ MSPS} \rightarrow 6\times$ ($60 / 6 = 10.000\text{ MSPS}$, 0.00% error)
+    - $5.0\text{ MSPS}  \rightarrow 12\times$ ($60 / 12 = 5.000\text{ MSPS}$, 0.00% error)
+    - $2.5\text{ MSPS}  \rightarrow 24\times$ ($60 / 24 = 2.500\text{ MSPS}$, 0.00% error)
+    - $2.0\text{ MSPS}  \rightarrow 30\times$ ($60 / 30 = 2.000\text{ MSPS}$, 0.00% error)
+    - $1.0\text{ MSPS}  \rightarrow 60\times$ ($60 / 60 = 1.000\text{ MSPS}$, 0.00% error)
+  - Upgrading `wifisdr_decimator.v` with a Q16 reciprocal multiplier enables exact arbitrary integer decimation ($1..64$), delivering 100.0% throughput ratio and completely eliminating audio stuttering.
+
 ---
 
 ## 8. Summary Register Reference Map
