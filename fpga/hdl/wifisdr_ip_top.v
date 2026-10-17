@@ -63,6 +63,9 @@ module wifisdr_ip_top (
     wire [7:0] cfg_lane0_data_late;
     wire [7:0] cfg_lane1_data_late;
     wire [3:0] cfg_pin_err_sel;
+    wire       cfg_subadc_en;
+    wire [3:0] cfg_subadc_shift;
+    wire       cfg_subadc_clear;
 
     // Dynamic Phase Shift wires
     wire       ps_en;
@@ -123,6 +126,9 @@ module wifisdr_ip_top (
         .cfg_lane0_data_late (cfg_lane0_data_late),
         .cfg_lane1_data_late (cfg_lane1_data_late),
         .cfg_pin_err_sel     (cfg_pin_err_sel),
+        .cfg_subadc_en       (cfg_subadc_en),
+        .cfg_subadc_shift    (cfg_subadc_shift),
+        .cfg_subadc_clear    (cfg_subadc_clear),
         .ps_en               (ps_en),
         .ps_incdec           (ps_incdec),
         .ps_done             (ps_done),
@@ -152,6 +158,9 @@ module wifisdr_ip_top (
         .cfg_test_mode_sel   (cfg_test_mode_sel),
         .cfg_test_rate_div   (cfg_test_rate_div),
         .cfg_decim_rate      (cfg_decim_rate),
+        .cfg_subadc_en       (cfg_subadc_en),
+        .cfg_subadc_shift    (cfg_subadc_shift),
+        .cfg_subadc_clear    (cfg_subadc_clear),
         .stat_pll_locked     (stat_pll_locked),
         .stat_frame_count    (stat_frame_count),
         .stat_current_seq    (stat_current_seq),

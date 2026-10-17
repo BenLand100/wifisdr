@@ -19,6 +19,7 @@ xvlog -sv --nolog -i $ROOT/fpga/hdl "$GLBL" \
     $ROOT/fpga/hdl/link_lane.v \
     $ROOT/fpga/hdl/link_unpack.v \
     $ROOT/fpga/hdl/reorder.v \
+    $ROOT/fpga/hdl/wifisdr_subadc_cal.v \
     $ROOT/fpga/hdl/wifisdr_test_pattern.v \
     $ROOT/fpga/hdl/wifisdr_decimator.v \
     $ROOT/fpga/hdl/wifisdr_axis_out.v \

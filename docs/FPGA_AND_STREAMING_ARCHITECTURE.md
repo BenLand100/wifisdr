@@ -460,3 +460,44 @@ Because the physical radio base rate is 60.000 MSPS, all standard SDR rates are 
 
 
 
+
+---
+
+## 12. 16-Phase Time-Interleaved Sub-ADC DC Calibration Engine (`wifisdr_subadc_cal.v`)
+
+```
+   reorder out_pair ──► [Sign Extend] ──► [Stage 1: Read Acc] ──► [Stage 2: Subtract DC & Update] ──► wifisdr_decimator
+   out_phase [3:0] ───────────────────────► acc[phase] ────────► acc[phase] <= acc + (err >> 9)
+```
+
+### 1. Architectural Motivation & TI-ADC Baseband Phenomenon
+The physical ESP32-S3 baseband ADC is an uncalibrated 16-phase Time-Interleaved ADC (TI-ADC). In raw diagnostic baseband dump mode (`0x60033D5C`), the raw samples are read directly from SRAM prior to the modem's digital sub-ADC calibration filter. Each of the 16 sub-ADC channels exhibits an independent manufacturing DC offset mismatch (e.g. $Q = [+65, -48, -55, +18, +67, -48, -55, +25, \dots]$ LSB).
+
+At 60.000 MSPS, these 16 offsets cycle periodically every 16 samples, producing stationary spectral comb spurs at harmonics of $60\text{ MHz} / 16 = 3.75\text{ MHz}$. When decimated downstream (e.g., by $M=24$ to 2.5 MSPS), these 3.75 MHz harmonics alias directly into prominent discrete comb lines at:
+* $\pm 625.0\text{ kHz}$ ($f_s / 4 = 60\text{ MHz} / 96$)
+* $\pm 937.5\text{ kHz}$ ($3 f_s / 8 = 180\text{ MHz} / 192$)
+* $\pm 1.250\text{ MHz}$ ($f_s / 2$ Nyquist)
+
+Placing software DC correction in the host daemon *after* decimation cannot remove these tones because the 24-sample boxcar accumulator mixes sub-ADC phases irregularly across decimated boundaries.
+
+### 2. Pre-Decimation Gateware Sub-ADC Calibration
+`wifisdr_subadc_cal.v` operates directly on the 60 MSPS raw samples at 120 MHz *before* `wifisdr_decimator.v`:
+* **Phase Synchronism**: `reorder.v` tracks `drain_idx` initialized to `head_first[lane]`, driving `out_phase = drain_idx[3:0]`. Because the ESP32 ring buffer size (16,384 words) is an exact multiple of 16, `out_phase` remains 100% phase-aligned across circular buffer wraps and packet resyncs.
+* **16 Parallel Q16.16 Accumulators**: Maintains 16 32-bit signed accumulators for $I$ and 16 for $Q$.
+* **EMA Tracking Formula with Symmetric Rounding**:
+  $$\text{dc\_val}[m] = (\text{acc}[m] + 32,768) \gg 16$$
+  $$y[n] = x[n] - \text{dc\_val}[m]$$
+  $$\text{err} = (x[n] \ll 16) - \text{acc}[m]$$
+  $$\text{acc}[m] \leftarrow \text{acc}[m] + ((\text{err} + 2^{\text{SHIFT}-1}) \gg \text{SHIFT})$$
+* **Configurable Time Constant**: Default `SHIFT = 9` corresponds to $\tau = 512$ samples per sub-ADC ($136.5\ \mu\text{s}$ at 60 MSPS, $f_c \approx 1.16\text{ kHz}$). Offsets converge to zero within $< 0.5\text{ ms}$.
+
+### 3. Two-Stage Pipelining for 120 MHz Timing Closure
+Because each sub-ADC channel is only visited once every 16 samples ($16 \times 8.33\text{ ns} = 133\text{ ns}$ minimum gap between identical phases), the datapath is split across 2 pipeline stages with zero data hazards:
+* **Stage 1**: Registers incoming sample, reads `acc_i[in_phase]` and `acc_q[in_phase]` into pipeline registers.
+* **Stage 2**: Performs 32-bit subtraction, barrel shift, accumulation update write-back, and 16-bit output saturation.
+* **Timing Result**: WNS = +0.040 ns, WHS = +0.007 ns at 120.0 MHz.
+
+### 4. AXI-Lite Register Interface (`0x30`: `SUBADC_CTRL`)
+* `[0]`: `cfg_subadc_en` (1 = Enable calibration & subtraction, 0 = Bypass; default = 1).
+* `[1]`: `cfg_subadc_clear` (Write 1 to clear all 16 accumulators; auto-clearing).
+* `[7:4]`: `cfg_subadc_shift` (EMA shift factor 4..14; default = 9).

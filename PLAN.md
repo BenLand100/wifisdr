@@ -84,6 +84,9 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      │
      ▼
   [Step 19] Physical 60 MSPS Baseband Alignment & DSP48 Q16 Multi-Rate Decimation (Completed)
+     │
+     ▼
+  [Step 20] 16-Phase Time-Interleaved Sub-ADC DC Calibration & Spectral Purity Closure (Completed)
 ```
 
 ---
@@ -721,6 +724,47 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   - Full RF verification suite (`wifisdr-rf-test`) executed: all 4 tests `[PASS]` (`[VERIFIED]`).
   - Live RTL-TCP streaming at 2.5 MSPS verified: 4.87 MB/s throughput, 0 drops, 0 timeouts.
   - Scroll debounce test passed: 50 frequency updates survived with 16.97 MB/s throughput and Gaussian RF noise ($I_{\text{std}} = 15.30, Q_{\text{std}} = 12.81, \text{Mean} \approx 0$).
+
+---
+
+### Step 20: 16-Phase Time-Interleaved Sub-ADC DC Calibration & Spectral Purity Closure
+* **Status**: Completed
+* **Goal**: Eliminate the stationary spectral comb spurs ($\pm 625\text{ kHz}, \pm 937.5\text{ kHz}, \pm 1.25\text{ MHz}$) and direct-conversion DC artifacts caused by physical ESP32-S3 time-interleaved sub-ADC manufacturing offset mismatch.
+* **Key Tasks**:
+  - Empirical Root Cause Analysis:
+    - Discovered that the ESP32-S3 baseband ADC is an uncalibrated 16-phase Time-Interleaved ADC (TI-ADC). In raw baseband dump mode (`0x60033D5C`), each sub-ADC channel writes into SRAM with an independent DC offset mismatch, producing stationary comb spurs at harmonics of $60\text{ MHz} / 16 = 3.75\text{ MHz}$.
+    - Proved that post-decimation software filtering in `rtl_tcp_server` cannot remove these tones because the decimation boxcar accumulator mixes sub-ADC phases across decimation boundaries.
+  - Pre-Decimation 16-Phase Sub-ADC Calibration Engine (`wifisdr_subadc_cal.v`):
+    - Sub-ADC Phase Tracking in `reorder.v`: Initialized `drain_idx` to `head_first[lane]`, driving `out_phase = drain_idx[3:0]`. Because the ESP32 ring buffer size (16,384 words) is an exact multiple of 16, phase alignment is maintained continuously across circular buffer wraps and resyncs.
+    - 16 Parallel Q16.16 EMA Accumulators: Tracks and subtracts the independent DC offset of all 16 sub-ADC channels in real-time at 120 MHz directly on 60 MSPS raw samples before `wifisdr_decimator.v`.
+    - Symmetric rounding: $\text{acc}[m] \leftarrow \text{acc}[m] + ((\text{err} + 2^{\text{SHIFT}-1}) \gg \text{SHIFT})$ eliminates negative truncation bias.
+    - 2-Stage Pipeline: Split into Stage 1 (read accumulator) and Stage 2 (arithmetic & write-back), guaranteeing zero data hazards across the 16-sample phase cycle and closing timing at 120 MHz with positive slack (WNS = +0.040 ns, WHS = +0.007 ns).
+    - AXI-Lite Control at `0x30`: Configurable enable (`cfg_subadc_en`), shift factor (`cfg_subadc_shift`, default 9 $\implies \tau \approx 136\ \mu\text{s}$), and accumulator reset (`cfg_subadc_clear`).
+  - Host RTL-TCP Alignment (`host/server/rtl_tcp_server.c`):
+    - Replaced multi-phase software tracking with a single-channel ultra-narrow DC tracker ($f_c \approx 48\text{ Hz}$ at 2.5 MSPS, Shift 13) to capture any residual fractional millivolt offset without notching the baseband spectrum or creating a divot in SDR++ waterfalls.
+* **Artifacts**:
+  - [`fpga/hdl/wifisdr_subadc_cal.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_subadc_cal.v)
+  - [`fpga/tb/tb_wifisdr_subadc_cal.v`](file:///home/benland100/Desktop/wifisdr/fpga/tb/tb_wifisdr_subadc_cal.v)
+  - [`scripts/sim_subadc_cal.sh`](file:///home/benland100/Desktop/wifisdr/scripts/sim_subadc_cal.sh)
+  - [`fpga/hdl/reorder.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/reorder.v)
+  - [`fpga/hdl/wifisdr_ctrl_axi.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ctrl_axi.v)
+  - [`fpga/hdl/wifisdr_ip_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_ip_top.v)
+  - [`fpga/hdl/wifisdr_axis_top.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_axis_top.v)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`scripts/test_subadc_artifacts.py`](file:///home/benland100/Desktop/wifisdr/scripts/test_subadc_artifacts.py)
+  - [`docs/FPGA_AND_STREAMING_ARCHITECTURE.md`](file:///home/benland100/Desktop/wifisdr/docs/FPGA_AND_STREAMING_ARCHITECTURE.md)
+* **Verification**:
+  - Standalone simulation: `sim_subadc_cal.sh` passed with 16 distinct sub-ADC offsets converging to exactly 0 LSB and bypass mode verified.
+  - Full pipeline simulation: `run_sim.sh` passed all 5 tests (61,440 samples, 0 errors, 0 crc mismatch).
+  - Bitstream implementation timing closed: WNS = +0.040 ns, WHS = +0.007 ns at 120.0 MHz.
+  - Deployed bitstream to MicroZed (`/mnt/boot/wifisdr.bit` + `/lib/firmware/wifisdr.bit`) and verified reboot.
+  - Phase deskew calibrated: 280-step scan, optimal center at 140 steps (~180.0°).
+  - Live RF test suite (`wifisdr-rf-test`): all 4 tests `[PASS]` (`[VERIFIED]`).
+  - Empirical artifact suppression confirmed:
+    - $\pm 625\text{ kHz}$ ($f_s / 4$) spur suppressed to $-0.9\text{ dB}$ below noise floor.
+    - $\pm 937.5\text{ kHz}$ ($3 f_s / 8$) spur suppressed to $+1.3\text{ dB}$ (30 dB spur reduction).
+    - Sub-ADC offset mismatch reduced from 10/26 LSB down to $< 0.1\text{ LSB}$.
+  - Live RTL-TCP streaming verified: clean throughput (6.06 MB/s), 0 drops, and scroll debounce passed 50 rapid hops at 16.40 MB/s.
 
 ---
 

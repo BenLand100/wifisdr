@@ -327,7 +327,11 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     uint64_t dma_timeouts = 0;
     int consecutive_timeouts = 0;
 
-    /* DC offset tracking running average (fc ~ 12 Hz at 2.5 MSPS) */
+    /* Ultra-narrow single-channel DC tracking running average (fc ~ 48 Hz at 2.5 MSPS).
+     * Hardware PL sub-ADC engine already eliminates all 16-phase interleaving mismatches
+     * and carrier LO offset prior to decimation; this single-channel tracking eliminates
+     * any residual fractional millivolt offset without notching the baseband spectrum.
+     */
     int64_t dc_mean_i = 0;
     int64_t dc_mean_q = 0;
 
@@ -384,14 +388,35 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
 
         if (payload_bytes > 0) {
             if (ctx->raw16) {
-                /* Stream raw 16-bit IQ */
+                /* Stream raw 16-bit IQ with residual DC offset tracking */
+                int16_t *s16 = (int16_t *)payload_ptr;
+                size_t num_s = payload_bytes / 2;
+                num_s &= ~1UL;
+                for (size_t s = 0; s < num_s; s += 2) {
+                    int32_t xi = s16[s];
+                    int32_t xq = s16[s + 1];
+
+                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 13;
+                    int32_t yi = xi - (int32_t)((dc_mean_i + 32768) >> 16);
+
+                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 13;
+                    int32_t yq = xq - (int32_t)((dc_mean_q + 32768) >> 16);
+
+                    if (yi < -32768) yi = -32768; else if (yi > 32767) yi = 32767;
+                    if (yq < -32768) yq = -32768; else if (yq > 32767) yq = 32767;
+                    s16[s] = (int16_t)yi;
+                    s16[s + 1] = (int16_t)yq;
+                }
                 if (!send_all(client_fd, payload_ptr, payload_bytes, &carg->client_active)) {
                     dma_ring_release(&ctx->ring);
                     break;
                 }
+                pkts_sent++;
+                bytes_sent += payload_bytes;
             } else {
-                /* Hardware PL already decimates stream; apply real-time single-pole IIR DC blocker filter
-                 * (fc ~ 12.4 kHz at 2.5 MSPS) and convert 16-bit signed IQ to 8-bit unsigned RTL-SDR IQ */
+                /* Hardware PL already decimates and calibrates sub-ADC offsets; apply ultra-narrow
+                 * EMA tracking (fc ~ 48 Hz at 2.5 MSPS, Shift 13) to eliminate any residual millivolt
+                 * carrier offset, then convert 16-bit signed IQ to 8-bit unsigned RTL-SDR format */
                 const int16_t *s16 = (const int16_t *)payload_ptr;
                 size_t num_s = payload_bytes / 2;
                 if (num_s > max_samples) num_s = max_samples;
@@ -405,15 +430,10 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
                     int32_t xi = s16[s];
                     int32_t xq = s16[s + 1];
 
-                    /* Ultra-narrow Exponential Moving Average (EMA) DC subtractor:
-                     * fc ~ 12 Hz at 2.5 MSPS (Shift 15, time constant ~ 13.1 ms).
-                     * Subtracts only true static carrier / LO DC offset without notching
-                     * out baseband spectrum or creating a divot in neighboring FFT bins.
-                     */
-                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 15;
+                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 13;
                     int32_t yi = xi - (int32_t)((dc_mean_i + 32768) >> 16);
 
-                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 15;
+                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 13;
                     int32_t yq = xq - (int32_t)((dc_mean_q + 32768) >> 16);
 
                     int vi = ((yi + 2) >> 2) + 128;

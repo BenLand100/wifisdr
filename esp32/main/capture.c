@@ -73,6 +73,8 @@ typedef struct {
 
 static capture_ring_t s_ring;
 
+extern void test_simd_pack(const uint32_t *in, uint32_t *out);
+
 typedef struct {
     uint8_t lane;
     uint32_t unit;
@@ -206,6 +208,16 @@ static void handle_char(char ch) {
                 if (mode >= 0 && mode <= 4) {
                     s_capture_mode = (capture_mode_t)mode;
                     if (mode != CAPTURE_MODE_STANDBY) {
+                        if (mode == CAPTURE_MODE_FRAMED_RAMP) {
+                            for (unsigned b = 0; b < 2; b++) {
+                                uint32_t *p = bank_ptr(b);
+                                for (unsigned k = 0; k < LINK_RING_PAIRS; k++) {
+                                    uint32_t i_samp = k & 0x3FFu;
+                                    uint32_t q_samp = (k ^ 0x200u) & 0x3FFu;
+                                    p[k] = (q_samp << 10) | i_samp;
+                                }
+                            }
+                        }
                         snprintf(resp, sizeof(resp), "OK: TEST_BUS %d\n", mode);
                         send_response(resp);
                         s_start_requested = true;
@@ -270,6 +282,31 @@ static void handle_char(char ch) {
                          (unsigned int)rstat.bb_gain,
                          (unsigned int)s_static_pin_val);
                 send_response(resp);
+            } else if (strcmp(cmd_buf, "TEST_PACK") == 0) {
+                uint32_t in_words[16] __attribute__((aligned(16)));
+                for (int k = 0; k < 16; k++) {
+                    uint32_t iv = (k * 10) & 0x3FFu;
+                    uint32_t qv = (k * 20) & 0x3FFu;
+                    in_words[k] = (qv << 10) | iv;
+                }
+                uint32_t out_words[10] __attribute__((aligned(16)));
+                test_simd_pack(in_words, out_words);
+                uint8_t *b = (uint8_t *)out_words;
+                send_response("TEST_PACK_BYTES: ");
+                for (int i = 0; i < 40; i++) {
+                    snprintf(resp, sizeof(resp), "%02X ", b[i]);
+                    send_response(resp);
+                }
+                send_response("\n");
+            } else if (strcmp(cmd_buf, "DUMP_SRAM") == 0) {
+                uint32_t *p = bank_ptr(0);
+                for (int i = 0; i < 16; i++) {
+                    uint32_t w = p[i];
+                    int iv = (int)((w & 0x3FFu) ^ 0x200u) - 512;
+                    int qv = (int)(((w >> 10) & 0x3FFu) ^ 0x200u) - 512;
+                    snprintf(resp, sizeof(resp), "SRAM[%d]=0x%08lX I=%d Q=%d\n", i, (unsigned long)w, iv, qv);
+                    send_response(resp);
+                }
             } else {
                 snprintf(resp, sizeof(resp), "ERR: UNKNOWN COMMAND '%s'\n", cmd_buf);
                 send_response(resp);

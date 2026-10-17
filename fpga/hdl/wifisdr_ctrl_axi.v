@@ -72,6 +72,9 @@ module wifisdr_ctrl_axi #(
     output reg  [7:0]                        cfg_lane0_data_late,
     output reg  [7:0]                        cfg_lane1_data_late,
     output reg  [3:0]                        cfg_pin_err_sel,
+    output reg                               cfg_subadc_en,
+    output reg  [3:0]                        cfg_subadc_shift,
+    output reg                               cfg_subadc_clear,
 
     // Dynamic Phase Shift Interface (to MMCM)
     output wire                              ps_en,
@@ -122,6 +125,9 @@ module wifisdr_ctrl_axi #(
             cfg_lane0_data_late <= 8'h00;
             cfg_lane1_data_late <= 8'hFF; // Default Lane 1 late sampling edge
             cfg_pin_err_sel     <= 4'h0;
+            cfg_subadc_en       <= 1'b1;  // Enabled by default
+            cfg_subadc_shift    <= 4'd9;  // Default Shift 9 (~1.16 kHz fc @ 60 MSPS)
+            cfg_subadc_clear    <= 1'b0;
             ps_busy             <= 1'b0;
             ps_en_r             <= 1'b0;
             ps_incdec_r         <= 1'b0;
@@ -189,11 +195,21 @@ module wifisdr_ctrl_axi #(
                         if (s_axi_wstrb[0]) cfg_pin_err_sel <= s_axi_wdata[3:0];
                     end
 
+                    4'b1100: begin // 0x30: Sub-ADC DC Calibration Control
+                        if (s_axi_wstrb[0]) begin
+                            cfg_subadc_en    <= s_axi_wdata[0];
+                            cfg_subadc_clear <= s_axi_wdata[1];
+                            if (s_axi_wdata[7:4] != 4'd0)
+                                cfg_subadc_shift <= s_axi_wdata[7:4];
+                        end
+                    end
+
                     default: ;
                 endcase
             end else if (s_axi_bready && s_axi_bvalid) begin
-                s_axi_bvalid <= 1'b0;
-                cfg_soft_rst <= 1'b0; // Auto-clear soft reset pulse
+                s_axi_bvalid     <= 1'b0;
+                cfg_soft_rst     <= 1'b0; // Auto-clear soft reset pulse
+                cfg_subadc_clear <= 1'b0; // Auto-clear clear_acc pulse
             end
         end
     end
@@ -262,6 +278,7 @@ module wifisdr_ctrl_axi #(
                     4'b1001: s_axi_rdata <= {16'h0000, cfg_lane1_data_late, cfg_lane0_data_late};        // 0x24: Data Late Mask
                     4'b1010: s_axi_rdata <= r_pin_err_cnt_d2;                                            // 0x28: Pin Error Count
                     4'b1011: s_axi_rdata <= r_end_errs_d2;                                               // 0x2C: End Marker Errors
+                    4'b1100: s_axi_rdata <= {24'd0, cfg_subadc_shift, 2'b00, cfg_subadc_clear, cfg_subadc_en}; // 0x30: Sub-ADC DC Cal
                     default: s_axi_rdata <= 32'd0;
                 endcase
             end else begin

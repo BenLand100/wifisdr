@@ -20,6 +20,9 @@ module wifisdr_axis_top (
     input  wire [1:0]  cfg_test_mode_sel,  // 00=Ramp, 01=Tone, 10=PRBS
     input  wire [7:0]  cfg_test_rate_div,  // Test pattern rate divider
     input  wire [7:0]  cfg_decim_rate,     // Multi-rate decimation factor (1=80M, 2=40M, 4=20M...)
+    input  wire        cfg_subadc_en,      // 1 = Enable 16-phase sub-ADC DC calibration
+    input  wire [3:0]  cfg_subadc_shift,   // EMA shift factor (default 9 if 0)
+    input  wire        cfg_subadc_clear,   // Pulse to clear accumulators
 
     // Status & Diagnostics
     output wire        stat_pll_locked,    // MMCM lock status
@@ -234,6 +237,7 @@ module wifisdr_axis_top (
     wire        reorder_out_valid;
     wire        reorder_out_ready;
     wire [19:0] reorder_pair;
+    wire [3:0]  reorder_phase;
     wire [31:0] reorder_lost, reorder_discarded;
 
     reorder #(
@@ -255,6 +259,7 @@ module wifisdr_axis_top (
         .out_valid      (reorder_out_valid),
         .out_ready      (reorder_out_ready),
         .out_pair       (reorder_pair),
+        .out_phase      (reorder_phase),
         .skip_valid     (),
         .skip_ready     (1'b1),
         .skip_pairs     (),
@@ -270,8 +275,8 @@ module wifisdr_axis_top (
     // 6. Sign Extension & 80 MSPS Pacing (10-bit -> 16-bit, 2-out-of-3 cycles @ 120 MHz)
     // -------------------------------------------------------------------------
     // Format: pair[9:0] = I (10-bit signed), pair[19:10] = Q (10-bit signed)
-    wire [15:0] live_sample_i = {{6{reorder_pair[9]}},  reorder_pair[9:0]};
-    wire [15:0] live_sample_q = {{6{reorder_pair[19]}}, reorder_pair[19:10]};
+    wire [15:0] raw_sample_i = {{6{reorder_pair[9]}},  reorder_pair[9:0]};
+    wire [15:0] raw_sample_q = {{6{reorder_pair[19]}}, reorder_pair[19:10]};
 
     // 80 MSPS rate pacing: 2 samples every 3 cycles of 120 MHz = exactly 80.000 MSPS
     // Only drain reorder output when downstream can accept
@@ -302,6 +307,36 @@ module wifisdr_axis_top (
     end
 
     // -------------------------------------------------------------------------
+    // 6b. 16-Phase Time-Interleaved Sub-ADC DC Offset Calibration Engine
+    // -------------------------------------------------------------------------
+    wire signed [15:0] cal_sample_i, cal_sample_q;
+    wire [3:0]         cal_sample_phase;
+    wire               cal_sample_valid;
+    wire               cal_sample_last;
+
+    wifisdr_subadc_cal subadc_cal_inst (
+        .clk        (clk_120m),
+        .reset      (r_rst_120),
+        .enable     (cfg_subadc_en),
+        .cfg_shift  (cfg_subadc_shift),
+        .clear_acc  (cfg_subadc_clear),
+        .in_i       (raw_sample_i),
+        .in_q       (raw_sample_q),
+        .in_phase   (reorder_phase),
+        .in_valid   (live_sample_valid),
+        .in_last    (live_sample_last),
+        .out_i      (cal_sample_i),
+        .out_q      (cal_sample_q),
+        .out_phase  (cal_sample_phase),
+        .out_valid  (cal_sample_valid),
+        .out_last   (cal_sample_last)
+    );
+
+    wire [15:0] live_sample_i   = cal_sample_i;
+    wire [15:0] live_sample_q   = cal_sample_q;
+    wire        live_sample_val = cal_sample_valid;
+
+    // -------------------------------------------------------------------------
     // 7. On-Demand Synthetic Test Pattern Generator (for Host / DMA verification)
     // -------------------------------------------------------------------------
     wire [15:0] test_sample_i, test_sample_q;
@@ -324,7 +359,7 @@ module wifisdr_axis_top (
     // -------------------------------------------------------------------------
     wire [15:0] mux_sample_i     = cfg_test_mode_en ? test_sample_i     : live_sample_i;
     wire [15:0] mux_sample_q     = cfg_test_mode_en ? test_sample_q     : live_sample_q;
-    wire        mux_sample_valid = cfg_test_mode_en ? test_sample_valid : live_sample_valid;
+    wire        mux_sample_valid = cfg_test_mode_en ? test_sample_valid : live_sample_val;
 
     wire [31:0] decim_sample_data;
     wire        decim_sample_valid;

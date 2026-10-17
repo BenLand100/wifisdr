@@ -43,6 +43,7 @@ module reorder #(
     output reg         out_valid = 0,
     input  wire        out_ready,
     output reg  [19:0] out_pair = 0,
+    output reg  [3:0]  out_phase = 0,
     output reg         skip_valid = 0,  // skip_pairs are missing before the next pair
     input  wire        skip_ready,
     output reg  [31:0] skip_pairs = 0,
@@ -199,6 +200,8 @@ module reorder #(
                     : lanes_disagree ? outlier
                     : lone_beyond ? earliest_lane : 2'b00;
 
+    reg [13:0] drain_idx = 0;
+
     always @(posedge clk) begin
         if (reset) begin
             state <= SELECT;
@@ -206,6 +209,8 @@ module reorder #(
             last_end <= 0;              // the ESP's first unit starts at ring index 0
             first_unit <= 1;
             out_valid <= 0;
+            out_phase <= 0;
+            drain_idx <= 0;
             skip_valid <= 0;
             lost_units <= 0;
             discarded_units <= 0;
@@ -234,6 +239,7 @@ module reorder #(
                         // dropping is set below
                     end else if (expected) begin
                         state <= DRAIN;
+                        drain_idx <= head_first[lane];
                     end else if (any_present && !next_dropping) begin
                         if (both_present || earliest_filling) begin
                             resume_sequence <= earliest_sequence;
@@ -246,6 +252,8 @@ module reorder #(
                 DRAIN: if (draining_pair) begin
                     out_valid <= 1;
                     out_pair <= head[lane][19:0];
+                    out_phase <= drain_idx[3:0];
+                    drain_idx <= drain_idx + 1'b1;
                     if (head[lane][20]) begin
                         last_end <= head_first[lane] + head_count[lane];
                         next_sequence <= next_sequence + 1;
