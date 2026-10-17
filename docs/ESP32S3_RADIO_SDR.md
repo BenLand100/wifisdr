@@ -310,6 +310,17 @@ Over the course of developing WiFiSDR, multiple undocumented silicon quirks and 
     - $1.0\text{ MSPS}  \rightarrow 60\times$ ($60 / 60 = 1.000\text{ MSPS}$, 0.00% error)
   - Upgrading `wifisdr_decimator.v` with a Q16 reciprocal multiplier enables exact arbitrary integer decimation ($1..64$), delivering 100.0% throughput ratio and completely eliminating audio stuttering.
 
+### 7.5 Fast PLL Tracking & Noise-Shaped DC Offset Elimination
+* **Symptom**: Rapid mouse-wheel scrolling in SDR++ causes streaming freezes and audio stuttering; waterfall shows a persistent +25 dB DC spike in the center of the display that washes out dynamic range.
+* **Root Causes**:
+  1. **35 ms Full Sweep Stalls**: Every frequency tune in `radio.c` swept all 512 capacitor trim codes ($0 \dots 511$) with a $20\ \mu\text{s}$ delay per code. This stalled Core 0 and Core 1 for ~35 ms per retune, starving client TCP buffers during scrolling.
+  2. **False Scroll Wakeups**: `pthread_cond_timedwait` in `rtl_tcp_server.c` woke up immediately on every scroll tick rather than waiting for scrolling to pause.
+  3. **Integer Truncation Bias**: In `((yi + 2) >> 2) + 128`, negative integer truncation produced a mean unsigned output of `128.12` instead of `128.00`. In a 2048-point FFT, a residual scalar DC offset of just $0.12$ counts coherently accumulates into a $+25\text{ dB}$ center spike.
+* **Solutions**:
+  1. **Fast PLL Tracking Window**: `radio_set_frequency` performs a fast local search ($\pm 16$ codes around the last known lock capacitor) in $< 700\ \mu\text{s}$ (a **50x speedup**), seamlessly falling back to full 512 sweep only on major band changes.
+  2. **Quiet-Time Scroll Debouncing**: The tuner worker waits until 50 ms of consecutive quiet time has elapsed before issuing the `FREQ` command to the radio.
+  3. **First-Order Noise-Shaping Error Feedback**: Adding error diffusion $err_i = val_i - ((v_i - 128) \ll 2)$ mathematically forces the mean unsigned output to exactly $128.000$, flattening the center passband profile to $+1.1\text{ dB}$ of the noise floor without carving a divet.
+
 ---
 
 ## 8. Summary Register Reference Map

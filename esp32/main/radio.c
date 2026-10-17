@@ -194,11 +194,25 @@ bool radio_set_frequency(uint32_t freq_hz)
     }
     delay_us(5);
 
-    /* 6. Sweep 512 capacitor codes (0..511) to locate the contiguous lock window */
+    /* 6. Locate contiguous lock window: fast local search if already locked, else full sweep */
     set_pll_manual_capacitor(true);
     unsigned run_start = 0, run_length = 0, best_start = 0, best_length = 0;
-    for (unsigned cap = 0; cap < 512; cap++) {
-        set_pll_capacitor(cap);
+
+    int search_min = 0;
+    int search_max = 511;
+    bool fast_search = false;
+
+    if (s_radio_status.is_locked && s_radio_status.mode == mode) {
+        int center = (int)s_radio_status.cap_code;
+        search_min = center - 16;
+        if (search_min < 0) search_min = 0;
+        search_max = center + 16;
+        if (search_max > 511) search_max = 511;
+        fast_search = true;
+    }
+
+    for (int cap = search_min; cap <= search_max; cap++) {
+        set_pll_capacitor((unsigned)cap);
         delay_us(20);
         bool locked = ((analog_read(I2C_RFPLL, 12) >> 2) & 3) == 0;
         if (!locked) {
@@ -206,13 +220,38 @@ bool radio_set_frequency(uint32_t freq_hz)
             continue;
         }
         if (run_length++ == 0) {
-            run_start = cap;
+            run_start = (unsigned)cap;
         }
         if (run_length > best_length) {
             best_start = run_start;
             best_length = run_length;
         }
     }
+
+    /* Fall back to full 512-code sweep if fast search found insufficient window */
+    if (fast_search && best_length < 5) {
+        run_start = 0;
+        run_length = 0;
+        best_start = 0;
+        best_length = 0;
+        for (unsigned cap = 0; cap < 512; cap++) {
+            set_pll_capacitor(cap);
+            delay_us(20);
+            bool locked = ((analog_read(I2C_RFPLL, 12) >> 2) & 3) == 0;
+            if (!locked) {
+                run_length = 0;
+                continue;
+            }
+            if (run_length++ == 0) {
+                run_start = cap;
+            }
+            if (run_length > best_length) {
+                best_start = run_start;
+                best_length = run_length;
+            }
+        }
+    }
+
     if (best_length == 0) {
         return false;
     }

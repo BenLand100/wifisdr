@@ -87,6 +87,9 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      │
      ▼
   [Step 20] 16-Phase Time-Interleaved Sub-ADC DC Calibration & Spectral Purity Closure (Completed)
+     │
+     ▼
+  [Step 21] Fast PLL Tracking, Noise-Shaped DC Offset Elimination & Glitch Closure (Completed)
 ```
 
 ---
@@ -765,6 +768,36 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
     - $\pm 937.5\text{ kHz}$ ($3 f_s / 8$) spur suppressed to $+1.3\text{ dB}$ (30 dB spur reduction).
     - Sub-ADC offset mismatch reduced from 10/26 LSB down to $< 0.1\text{ LSB}$.
   - Live RTL-TCP streaming verified: clean throughput (6.06 MB/s), 0 drops, and scroll debounce passed 50 rapid hops at 16.40 MB/s.
+
+---
+
+### Step 21: Fast PLL Tracking, Noise-Shaped DC Offset Elimination & Glitch Closure
+* **Status**: Completed
+* **Goal**: Eliminate SDR++ audio stutter/glitches during continuous frequency scrolling, remove false DC spike/divet artifacts, and verify over-the-air RF dynamic response.
+* **Key Tasks**:
+  - Fast PLL Retune Engine (`esp32/main/radio.c`):
+    - Replaced the slow 512-code capacitor sweep in `radio_set_frequency` with a fast local window search ($\pm 16$ codes around the last locked capacitor, taking $< 700\ \mu\text{s}$ instead of $35\text{ ms}$ — a 50x speedup), with automatic fallback to full sweep on large GHz band hops.
+    - Removed `poll_uart_commands()` from the inner ADC wait loop in `esp32/main/capture.c` to prevent CPU latency stalls while reading `DUMP_WRITE_INDEX_REG`.
+  - Tuning Debouncer Hardening (`host/server/rtl_tcp_server.c`):
+    - Replaced false immediate wakeups on `pthread_cond_timedwait` with a true quiet-time loop that waits until 50 ms of consecutive quiet time has elapsed before sending `FREQ` to the ESP32.
+  - First-Order Noise-Shaping Quantization (`host/server/rtl_tcp_server.c`):
+    - Eliminated integer truncation bias in `((yi + 2) >> 2) + 128` (which produced mean 128.12 rather than 128.00 and coherently accumulated into a +25 dB DC spike) via first-order error feedback:
+      $$val_i = y_i + err_i;\quad v_i = \text{clamp}(((val_i + 2) \gg 2) + 128);\quad err_i = val_i - ((v_i - 128) \ll 2)$$
+    - Reduced residual scalar mean to $0.00 \pm 0.02$.
+  - Preserved Decimation Bits Across Test Modes (`host/lib/wifisdr_ctrl.c`):
+    - Fixed `wifisdr_ctrl_set_mode` to preserve `WIFISDR_CR_DECIM_MASK` across test mode transitions.
+* **Artifacts**:
+  - [`esp32/main/radio.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/radio.c)
+  - [`esp32/main/capture.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/capture.c)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`host/lib/wifisdr_ctrl.c`](file:///home/benland100/Desktop/wifisdr/host/lib/wifisdr_ctrl.c)
+  - [`docs/ESP32S3_RADIO_SDR.md`](file:///home/benland100/Desktop/wifisdr/docs/ESP32S3_RADIO_SDR.md)
+* **Verification**:
+  - Scroll debounce verification: 50 frequency updates in 0.206s survived with zero drops, 0 timeouts, and 16.49 MB/s throughput (`test_scroll_debounce.py`).
+  - Dynamic channel tuning during continuous streaming verified: 2412, 2437, 2462, 2484 MHz (`test_tune_stream.py`).
+  - RF front-end dynamic response verified: 6 dB power difference between active Wi-Fi (Ch 1 = 30.4 dB) and quiet channel (Ch 14 = 24.4 dB).
+  - ESP32 firmware compiled and flashed remotely via MicroZed PL strapping (`./esp32/flash.sh --remote 115200`).
+  - Host server compiled and deployed to `/usr/bin/rtl_tcp_server` on MicroZed.
 
 ---
 

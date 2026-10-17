@@ -487,7 +487,7 @@ static void run_alternating_lane(unsigned lane, uint32_t base_cycle, void (*tran
         do {
             write_index = REG_READ(DUMP_WRITE_INDEX_REG) & RING_MASK;
             if (!s_streaming_active) break;
-            if (lane == 0) poll_uart_commands();
+            __asm__ volatile("nop");
         } while (((write_index - s_ring.start[my_bank]) & RING_MASK) < LINK_THRESHOLD_PAIRS);
         if (!s_streaming_active) break;
 

@@ -141,15 +141,20 @@ static void *esp32_tuner_worker(void *arg) {
             break;
         }
 
-        /* Debounce window: wait 50ms while absorbing intermediate frequency updates */
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 50000000; // 50 ms
-        if (ts.tv_nsec >= 1000000000) {
-            ts.tv_sec += 1;
-            ts.tv_nsec -= 1000000000;
+        /* Debounce window: wait until 50ms of quiet time has elapsed (scrolling settled) */
+        while (g_running) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 50000000; // 50 ms
+            if (ts.tv_nsec >= 1000000000) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000;
+            }
+            int rc = pthread_cond_timedwait(&ctx->tune_cond, &ctx->tune_mutex, &ts);
+            if (rc == ETIMEDOUT) {
+                break; // 50 ms of quiet time; scrolling settled
+            }
         }
-        pthread_cond_timedwait(&ctx->tune_cond, &ctx->tune_mutex, &ts);
 
         freq_to_tune = ctx->target_freq_hz;
         ctx->freq_update_pending = false;
@@ -334,6 +339,8 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
      */
     int64_t dc_mean_i = 0;
     int64_t dc_mean_q = 0;
+    int32_t err_i = 0;
+    int32_t err_q = 0;
 
     while (g_running && carg->client_active) {
         const uint8_t *buf = NULL;
@@ -430,18 +437,23 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
                     int32_t xi = s16[s];
                     int32_t xq = s16[s + 1];
 
-                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 13;
+                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 12;
                     int32_t yi = xi - (int32_t)((dc_mean_i + 32768) >> 16);
 
-                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 13;
+                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 12;
                     int32_t yq = xq - (int32_t)((dc_mean_q + 32768) >> 16);
 
-                    int vi = ((yi + 2) >> 2) + 128;
+                    /* First-order noise-shaping error feedback eliminates integer truncation bias */
+                    int32_t val_i = yi + err_i;
+                    int vi = ((val_i + 2) >> 2) + 128;
                     if (vi < 0) vi = 0; else if (vi > 255) vi = 255;
+                    err_i = val_i - ((vi - 128) << 2);
                     u8_buf[s] = (uint8_t)vi;
 
-                    int vq = ((yq + 2) >> 2) + 128;
+                    int32_t val_q = yq + err_q;
+                    int vq = ((val_q + 2) >> 2) + 128;
                     if (vq < 0) vq = 0; else if (vq > 255) vq = 255;
+                    err_q = val_q - ((vq - 128) << 2);
                     u8_buf[s + 1] = (uint8_t)vq;
                 }
 
