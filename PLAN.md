@@ -90,6 +90,9 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
      │
      ▼
   [Step 21] Fast PLL Tracking, Noise-Shaped DC Offset Elimination & Glitch Closure (Completed)
+     │
+     ▼
+  [Step 22] High-Throughput Decoupled Streaming, Strict 16-Phase Live Buffer Alignment & Baseband Flicker Elimination (Pending)
 ```
 
 ---
@@ -798,6 +801,43 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
   - RF front-end dynamic response verified: 6 dB power difference between active Wi-Fi (Ch 1 = 30.4 dB) and quiet channel (Ch 14 = 24.4 dB).
   - ESP32 firmware compiled and flashed remotely via MicroZed PL strapping (`./esp32/flash.sh --remote 115200`).
   - Host server compiled and deployed to `/usr/bin/rtl_tcp_server` on MicroZed.
+
+---
+
+### Step 22: High-Throughput Decoupled Streaming, Strict 16-Phase Live Buffer Alignment & Baseband Flicker Elimination
+* **Status**: Pending (Execution in Next Session)
+* **Goal**: Completely eliminate real-world SDR++ audio stuttering by solving the 28%–39% sample starvation deficit, eliminate sample corruption/zero-padding in the ESP32 live radio capture kernel, and remove the homodyne direct-conversion $\pm 20\text{ kHz}$ flicker mound that crushes waterfall dynamic range.
+* **Empirical Root Cause Analysis**:
+  - **Sample Starvation (Audio Stuttering Cause)**:
+    - In SDR++, audio demodulation consumes samples in strict real-time ($2.500\text{ MSPS} \implies 5.000\text{ MB/s}$).
+    - Profiling `/var/log/rtl_tcp.log` revealed `rtl_tcp_server` delivered only **1.52 to 1.80 MSPS** (28% to 39% deficit; at 20 MSPS, delivered only 5.8 MSPS).
+    - When SDR++'s audio playback buffer runs dry every 50–100 ms, audio stutters continuously.
+    - Cause: Single-threaded 64-bit integer tracking on 32-bit Cortex-A9, small default `SO_SNDBUF`, and synchronous network `send()` blocking DMA acquisition, causing `wifisdr_axis_out.v` to drop entire 64 KiB frames.
+  - **Unaligned Live Radio Pointer Zero-Padding (Artifact Cause)**:
+    - In `esp32/main/capture.c`, `s_ring.start` was assigned directly to `write_index` in `CAPTURE_MODE_LIVE_RADIO`.
+    - Because `write_index` was not an exact multiple of 16, `prepare_descriptor` computed non-zero `head` and `tail`, zeroing out samples (`p[head_at + i] = 0`) on every 15,360-sample transfer and corrupting sub-ADC phase synchronism.
+  - **Direct-Conversion Homodyne 1/f Flicker Mound (Waterfall Cause)**:
+    - Raw DMA capture analysis (`raw_test.bin`) proved that the ESP32 analog direct-conversion receiver produces a $\pm 20\text{ kHz}$ low-frequency flicker/LO mound with **+26.8 dB prominence** (Bins $\pm 3$ to $\pm 16$).
+    - SDR++ auto-ranges waterfall color palettes to this +27 dB mound, compressing legitimate RF signals into dark blue.
+* **Key Implementation Tasks**:
+  1. **ESP32 Strict 16-Sample Invariant (`esp32/main/capture.c`)**:
+     - Advance `first` and `s_ring.start` in strict multiples of 15,360 ($960 \times 16$).
+     - Because $15,360 \pmod{16} \equiv 0$, `head = 0` and `tail = 0` identically; zeroes are never inserted, and sub-ADC phase tracking remains perfectly synchronized.
+     - Compile with `./esp32/build.sh` and flash via `./esp32/flash.sh --remote 115200`.
+  2. **Decoupled Asynchronous Streaming Server (`host/server/rtl_tcp_server.c`)**:
+     - Separate DMA buffer acquisition from TCP transmission using a dedicated network worker thread and ring buffer.
+     - Configure `SO_SNDBUF = 4194304` (4 MiB) and `TCP_NODELAY = 1` on client sockets so GUI render pauses do not backpressure the DMA engine.
+     - Replace slow 64-bit per-sample math with single-cycle 32-bit integer shifts and saturation for full 100% wire-speed delivery (2.500 MSPS at 5.00 MB/s, and up to 20 MSPS).
+  3. **Homodyne Baseband Flicker High-Pass Filter (`host/server/rtl_tcp_server.c`)**:
+     - Implement a wide-cutoff high-pass filter ($f_c \approx 25\text{ kHz}$) to eliminate the +26.8 dB homodyne flicker mound without leaving a center divet, allowing over-the-air signals to fill the waterfall dynamic range.
+  4. **Deploy & Validate**:
+     - Cross-compile with `./scripts/build_host.sh` and deploy to MicroZed (`192.168.1.215`).
+     - Validate sustained throughput in `/var/log/rtl_tcp.log`: exactly 2.500 MSPS (5.00 MB/s), 0 frame drops, 0 timeouts.
+     - Verify audio smoothness and clean waterfall in SDR++.
+* **Artifacts**:
+  - [`esp32/main/capture.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/capture.c)
+  - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
+  - [`docs/FPGA_AND_STREAMING_ARCHITECTURE.md`](file:///home/benland100/Desktop/wifisdr/docs/FPGA_AND_STREAMING_ARCHITECTURE.md)
 
 ---
 

@@ -501,3 +501,46 @@ Because each sub-ADC channel is only visited once every 16 samples ($16 \times 8
 * `[0]`: `cfg_subadc_en` (1 = Enable calibration & subtraction, 0 = Bypass; default = 1).
 * `[1]`: `cfg_subadc_clear` (Write 1 to clear all 16 accumulators; auto-clearing).
 * `[7:4]`: `cfg_subadc_shift` (EMA shift factor 4..14; default = 9).
+
+---
+
+## 13. Real-Time Network Pacing, Buffer Decoupling & Homodyne Baseband Flicker Mitigation
+
+### 1. Empirical Real-Time Pacing Deficit (Audio Stuttering Root Cause)
+When connecting real-world SDR clients (e.g. SDR++, GQRX), audio demodulation consumes samples at a strict real-time rate ($2.500\text{ MSPS} \implies 5.000\text{ MB/s}$).
+Live profiling of `/var/log/rtl_tcp.log` revealed that the host daemon was delivering only **1.52 to 1.80 MSPS** — an exact **28% to 39% sample starvation deficit**:
+```text
+[rtl_tcp stats] In: 110 pkts (1.80 MSPS), Out: 110 pkts (3.41 MB/s), Timeouts: 0, Overruns: 0
+[rtl_tcp stats] In:  93 pkts (1.52 MSPS), Out:  93 pkts (2.91 MB/s), Timeouts: 0, Overruns: 0
+```
+This deficit empties SDR++ audio playback buffers every 50–100 ms, causing rhythmic audio stuttering and gaps.
+
+### 2. Architecture Bottlenecks Identified
+1. **Single-Threaded Synchronous Math & Network Blocking**:
+   The legacy `serve_client` loop executed per-sample 64-bit integer tracking (`dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 12;`) and 8-bit noise-shaping quantization inside the same thread that acquires DMA frames from `/dev/uio0`. On the 32-bit 667 MHz ARM Cortex-A9, 64-bit operations require expensive multi-instruction emulation.
+2. **Synchronous Socket Blocking**:
+   The default TCP send buffer (`SO_SNDBUF`) is small (~128 KiB). Whenever the SDR++ client momentarily paused to render waterfall graphics, `send()` blocked the DMA acquire thread.
+3. **PL Output Dropping Cascade**:
+   When the daemon blocked on `send()`, the PL output FIFO backed up. `wifisdr_axis_out.v` dropped entire 64 KiB frames (`overflow_flag = 1`), permanently destroying streaming continuity.
+
+### 3. Decoupled Asynchronous Streaming Engine
+To guarantee wire-speed delivery without DMA backpressure:
+* **Dedicated Network Worker Thread**: Separates DMA ring acquisition from TCP socket transmission. DMA acquires continuously into a circular queue.
+* **Large Socket Send Buffers**: Configure `SO_SNDBUF = 4194304` (4 MiB) and `TCP_NODELAY = 1` to buffer bursts without throttling the DMA pipeline.
+* **Optimized 32-Bit Conversion**: Replaces 64-bit operations with single-instruction 32-bit shifts and saturations, utilizing Cortex-A9 DSP instructions or NEON SIMD.
+
+### 4. ESP32 16-Sample Invariant & Zero-Padding Elimination
+In `esp32/main/capture.c`, `first` was previously set to arbitrary unaligned write indices (`write_index`). In `prepare_descriptor`, this triggered head/tail padding:
+```c
+if (head) {
+    for (unsigned i = 0; i < head; i++) p[head_at + i] = p[first + i];
+    for (unsigned i = head; i < 16; i++) p[head_at + i] = 0; // ZEROES INSERTED!
+}
+```
+* **Fix**: Force `first` and `s_ring.start` to advance strictly in exact multiples of 15,360 ($960 \times 16$). Because $15,360 \pmod{16} \equiv 0$, `head` and `tail` are identically 0, completely eliminating zero-padding and preserving sub-ADC phase synchronism.
+
+### 5. Direct-Conversion Homodyne 1/f Flicker Mound Mitigation
+Direct-conversion (zero-IF) RF receivers exhibit prominent 1/f flicker noise and residual carrier leakage that forms a $\pm 20\text{ kHz}$ hump (+26.8 dB above floor) around DC.
+* Because SDR++ auto-ranges waterfall color palettes to the peak power, this +27 dB mound suppresses legitimate over-the-air RF signals into dark blue.
+* Applying a proper high-pass filter ($f_c \approx 25\text{ kHz}$) before waterfall rendering flattens the passband noise floor, restoring over-the-air dynamic range.
+
