@@ -3,7 +3,12 @@
 # ==============================================================================
 
 CC ?= gcc
-CFLAGS ?= -O3 -Wall -Wextra -std=gnu11 -Ilib
+ifeq ($(shell $(CC) -dumpmachine 2>/dev/null | grep -E 'arm|aarch'),)
+    ARCH_FLAGS ?=
+else
+    ARCH_FLAGS ?= -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+endif
+CFLAGS ?= -O3 -Wall -Wextra -std=gnu11 -Ilib $(ARCH_FLAGS)
 LDFLAGS ?= -pthread -lm
 
 BIN_DIR = bin

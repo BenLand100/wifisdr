@@ -18,6 +18,10 @@
 #include <fcntl.h>
 #include <errno.h>
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+
 #define RTL_TCP_DEFAULT_PORT 1234
 #define RTL_TCP_MAGIC        0x304C5452 /* "RTL0" */
 #define RTLSDR_TUNER_R820T   5
@@ -230,7 +234,7 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
     }
 }
 
-#define TX_QUEUE_SLOTS 128
+#define TX_QUEUE_SLOTS 512
 
 typedef struct {
     int client_fd;
@@ -331,12 +335,21 @@ static void *client_tx_worker(void *arg) {
             break;
         }
 
+        /* Batch send contiguous slots in the ring buffer up to 16 slots (512 KiB) */
         uint32_t tail = carg->tail;
-        size_t len = carg->slot_len[tail];
+        uint32_t avail = carg->count;
+        uint32_t to_end = TX_QUEUE_SLOTS - tail;
+        uint32_t batch = (avail < to_end) ? avail : to_end;
+        if (batch > 16) batch = 16;
+
+        size_t total_len = 0;
+        for (uint32_t i = 0; i < batch; i++) {
+            total_len += carg->slot_len[tail + i];
+        }
         const uint8_t *ptr = carg->slot_bufs + (size_t)tail * carg->slot_stride;
         pthread_mutex_unlock(&carg->mutex);
 
-        if (!send_all(client_fd, ptr, len, &carg->client_active)) {
+        if (!send_all(client_fd, ptr, total_len, &carg->client_active)) {
             carg->client_active = false;
             pthread_mutex_lock(&carg->mutex);
             pthread_cond_broadcast(&carg->cond_not_full);
@@ -345,11 +358,11 @@ static void *client_tx_worker(void *arg) {
         }
 
         pthread_mutex_lock(&carg->mutex);
-        carg->tail = (tail + 1) % TX_QUEUE_SLOTS;
-        carg->count--;
-        carg->pkts_sent++;
-        carg->bytes_sent += len;
-        pthread_cond_signal(&carg->cond_not_full);
+        carg->tail = (tail + batch) % TX_QUEUE_SLOTS;
+        carg->count -= batch;
+        carg->pkts_sent += batch;
+        carg->bytes_sent += total_len;
+        pthread_cond_broadcast(&carg->cond_not_full);
         pthread_mutex_unlock(&carg->mutex);
     }
     return NULL;
@@ -378,6 +391,96 @@ static inline void fast_axi_burst_copy(uint32_t * __restrict__ dst, const uint32
     memcpy(dst, src, num_words * sizeof(uint32_t));
 #endif
 }
+
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+static inline void neon_convert_iq_8bit(uint16_t * __restrict__ out, const uint32_t * __restrict__ in, size_t n,
+                                        int32_t *m_i_ptr, int32_t *m_q_ptr, int hpf_shift) {
+    int32_t m_i = *m_i_ptr;
+    int32_t m_q = *m_q_ptr;
+    static const int16_t bias_arr[8] __attribute__((aligned(16))) = {512, 511, 512, 511, 512, 511, 512, 511};
+    int16x8_t v_bias = vld1q_s16(bias_arr);
+    int shift_up = 14 - hpf_shift;
+
+    for (size_t i = 0; i < n; i += 8) {
+        int16x8x2_t iq = vld2q_s16((const int16_t *)(in + i));
+
+        int16x8_t v_mean_i = vdupq_n_s16((int16_t)((m_i + 8192) >> 14));
+        int16x8_t v_mean_q = vdupq_n_s16((int16_t)((m_q + 8192) >> 14));
+
+        int16x8_t yi = vsubq_s16(iq.val[0], v_mean_i);
+        int16x8_t yq = vsubq_s16(iq.val[1], v_mean_q);
+
+        int16x8_t vi16 = vaddq_s16(yi, v_bias);
+        int16x8_t vq16 = vaddq_s16(yq, v_bias);
+
+        uint8x8_t ui = vqrshrun_n_s16(vi16, 2);
+        uint8x8_t uq = vqrshrun_n_s16(vq16, 2);
+
+        uint8x8x2_t out_iq;
+        out_iq.val[0] = ui;
+        out_iq.val[1] = uq;
+        vst2_u8((uint8_t *)(out + i), out_iq);
+
+        int32x4_t si = vpaddlq_s16(yi);
+        int32x2_t si2 = vadd_s32(vget_low_s32(si), vget_high_s32(si));
+        int32_t sum_i = vget_lane_s32(si2, 0) + vget_lane_s32(si2, 1);
+
+        int32x4_t sq = vpaddlq_s16(yq);
+        int32x2_t sq2 = vadd_s32(vget_low_s32(sq), vget_high_s32(sq));
+        int32_t sum_q = vget_lane_s32(sq2, 0) + vget_lane_s32(sq2, 1);
+
+        if (shift_up >= 0) {
+            m_i += (sum_i << shift_up);
+            m_q += (sum_q << shift_up);
+        } else {
+            m_i += (sum_i >> (-shift_up));
+            m_q += (sum_q >> (-shift_up));
+        }
+    }
+    *m_i_ptr = m_i;
+    *m_q_ptr = m_q;
+}
+
+static inline void neon_convert_iq_16bit(uint32_t * __restrict__ out, const uint32_t * __restrict__ in, size_t n,
+                                         int32_t *m_i_ptr, int32_t *m_q_ptr, int hpf_shift) {
+    int32_t m_i = *m_i_ptr;
+    int32_t m_q = *m_q_ptr;
+    int shift_up = 14 - hpf_shift;
+
+    for (size_t i = 0; i < n; i += 8) {
+        int16x8x2_t iq = vld2q_s16((const int16_t *)(in + i));
+
+        int16x8_t v_mean_i = vdupq_n_s16((int16_t)((m_i + 8192) >> 14));
+        int16x8_t v_mean_q = vdupq_n_s16((int16_t)((m_q + 8192) >> 14));
+
+        int16x8_t yi = vsubq_s16(iq.val[0], v_mean_i);
+        int16x8_t yq = vsubq_s16(iq.val[1], v_mean_q);
+
+        int16x8x2_t out_iq;
+        out_iq.val[0] = yi;
+        out_iq.val[1] = yq;
+        vst2q_s16((int16_t *)(out + i), out_iq);
+
+        int32x4_t si = vpaddlq_s16(yi);
+        int32x2_t si2 = vadd_s32(vget_low_s32(si), vget_high_s32(si));
+        int32_t sum_i = vget_lane_s32(si2, 0) + vget_lane_s32(si2, 1);
+
+        int32x4_t sq = vpaddlq_s16(yq);
+        int32x2_t sq2 = vadd_s32(vget_low_s32(sq), vget_high_s32(sq));
+        int32_t sum_q = vget_lane_s32(sq2, 0) + vget_lane_s32(sq2, 1);
+
+        if (shift_up >= 0) {
+            m_i += (sum_i << shift_up);
+            m_q += (sum_q << shift_up);
+        } else {
+            m_i += (sum_i >> (-shift_up));
+            m_q += (sum_q >> (-shift_up));
+        }
+    }
+    *m_i_ptr = m_i;
+    *m_q_ptr = m_q;
+}
+#endif
 
 static void serve_client(server_ctx_t *ctx, int client_fd) {
     printf("[rtl_tcp] Client connected! Configuring socket and handshake...\n");
@@ -447,8 +550,10 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
      */
     int32_t dc_mean_i = 0;
     int32_t dc_mean_q = 0;
+#if !defined(__ARM_NEON) && !defined(__ARM_NEON__)
     int32_t err_i = 0;
     int32_t err_q = 0;
+#endif
     bool diag_printed = false;
     uint32_t l1_chunk[1024] __attribute__((aligned(32)));
 
@@ -533,7 +638,8 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
             /* Rate-adaptive HPF shift to keep cutoff fc ~ 25 kHz across all sample rates */
             uint32_t rate = ctx->current_rate_hz;
             int hpf_shift = 4; /* fc = 24.9 kHz at 2.5 MSPS */
-            if (rate >= 15000000) hpf_shift = 7;      /* 20 MSPS */
+            if (rate >= 25000000) hpf_shift = 8;      /* 30 MSPS+ */
+            else if (rate >= 15000000) hpf_shift = 7; /* 20 MSPS */
             else if (rate >= 7500000) hpf_shift = 6;  /* 10 MSPS */
             else if (rate >= 3750000) hpf_shift = 5;  /* 5 MSPS */
 
@@ -546,6 +652,13 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
 
             if (ctx->raw16) {
                 uint32_t * __restrict__ out32 = (uint32_t *)dst_buf;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+                for (size_t base = 0; base < num_pairs; base += 1024) {
+                    size_t chunk = (num_pairs - base > 1024) ? 1024 : (num_pairs - base);
+                    fast_axi_burst_copy(l1_chunk, p32 + base, chunk);
+                    neon_convert_iq_16bit(out32 + base, l1_chunk, chunk, &dc_mean_i, &dc_mean_q, hpf_shift);
+                }
+#else
                 int32_t m_i = dc_mean_i;
                 int32_t m_q = dc_mean_q;
                 for (size_t base = 0; base < num_pairs; base += 1024) {
@@ -569,9 +682,23 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
                 }
                 dc_mean_i = m_i;
                 dc_mean_q = m_q;
+#endif
                 out_bytes = num_pairs * 4;
             } else {
                 uint16_t * __restrict__ out16 = (uint16_t *)dst_buf;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+                for (size_t base = 0; base < num_pairs; base += 1024) {
+                    size_t chunk = (num_pairs - base > 1024) ? 1024 : (num_pairs - base);
+                    fast_axi_burst_copy(l1_chunk, p32 + base, chunk);
+                    if (!diag_printed && pkts_in >= 6 && base == 0) {
+                        const int16_t *s16 = (const int16_t *)l1_chunk;
+                        printf("[diag raw s16] s[0..7]: %d, %d, %d, %d, %d, %d, %d, %d\n",
+                               s16[0], s16[1], s16[2], s16[3], s16[4], s16[5], s16[6], s16[7]);
+                        diag_printed = true;
+                    }
+                    neon_convert_iq_8bit(out16 + base, l1_chunk, chunk, &dc_mean_i, &dc_mean_q, hpf_shift);
+                }
+#else
                 int32_t m_i = dc_mean_i;
                 int32_t m_q = dc_mean_q;
                 int32_t e_i = err_i;
@@ -616,6 +743,7 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
                 dc_mean_q = m_q;
                 err_i = e_i;
                 err_q = e_q;
+#endif
                 out_bytes = num_pairs * 2;
             }
 
@@ -735,7 +863,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    if (dma_ring_init(&ctx.ring, 512, WIFISDR_PACKET_SIZE) != 0) {
+    if (dma_ring_init(&ctx.ring, 1024, WIFISDR_PACKET_SIZE) != 0) {
         fprintf(stderr, "Error: Failed to init DMA ring buffer.\n");
         wifisdr_ctrl_close(&ctx.ctrl);
         return 1;

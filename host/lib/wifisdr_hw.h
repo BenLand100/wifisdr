@@ -44,7 +44,7 @@ extern "C" {
  * Total DMA packet size = 65,536 bytes (64 KiB)
  */
 #define WIFISDR_PACKET_SIZE         65536U
-#define WIFISDR_DEFAULT_NUM_DESCS   512U           /* 512 * 65,536 B = 33.55 MB buffer */
+#define WIFISDR_DEFAULT_NUM_DESCS   1024U          /* 1024 * 65,536 B = 67.11 MB buffer */
 
 /* =============================================================================
  * WiFiSDR Control Registers (0x43C00000)

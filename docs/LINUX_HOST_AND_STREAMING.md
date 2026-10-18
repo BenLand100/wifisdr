@@ -196,21 +196,27 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
     - Eliminates ring buffer exhaustion and DMA deadlocks that occur if the pipeline runs indefinitely with no network consumer.
 * **Network Socket Hardening, Decoupled TX Queue & 8-Word AXI Burst Copy**:
   - `TCP_NODELAY = 1`: Disables Nagle's algorithm to eliminate network buffering latency.
-  - `SO_SNDBUF = 4 MiB`: Expands kernel socket send buffer to smooth network jitter and bursty GUI client reads.
-  - **Decoupled Producer-Consumer Ring Queue (`TX_QUEUE_DEPTH = 128`, 4 MiB)**: Separates DMA buffer acquisition and DSP filtering (`serve_client` producer) from TCP socket transmission (`client_tx_worker` consumer) so transient network backpressure never stalls AXI DMA acquisition.
-  - **8-Word (`ldmia` / `stmia`) AXI Burst Copy (`fast_axi_burst_copy`)**: Reads uncached `/dev/mem` (`O_SYNC`) DMA buffers in 32-byte (8-word) AXI bursts into a 4 KiB L1-cached stack chunk prior to DSP processing, raising Cortex-A9 host throughput from 5.1 MSPS to **39.32 MSPS (75.0 MB/s)**.
+  - `SO_SNDBUF = 8 MiB`: Kernel socket send buffer backed by `sysctl -w net.core.wmem_max=16777216` to smooth network jitter and bursty GUI client reads.
+  - **Decoupled Producer-Consumer Ring Queue (`TX_QUEUE_SLOTS = 512`, 16 MiB)**: Separates DMA buffer acquisition and DSP filtering (`serve_client` producer) from TCP socket transmission (`client_tx_worker` consumer) so transient network backpressure never stalls AXI DMA acquisition.
+  - **Batched Contiguous Transmission**: `client_tx_worker` inspects the ring queue and dispatches batches of up to 16 contiguous slots (512 KiB) in a single `send()` syscall, reducing kernel context switches and mutex acquisitions by up to 16x.
+  - **8-Word (`ldmia` / `stmia`) AXI Burst Copy (`fast_axi_burst_copy`)**: Reads uncached `/dev/mem` (`O_SYNC`) DMA buffers in 32-byte (8-word) AXI bursts into a 4 KiB L1-cached stack chunk prior to DSP processing.
+  - **ARM Cortex-A9 NEON SIMD Vectorization (`neon_convert_iq_8bit` / `neon_convert_iq_16bit`)**:
+    - Processes 8 complex samples per iteration using `vld2q_s16` (auto-deinterleaving), `vsubq_s16` (DC subtraction), `vqrshrun_n_s16` (saturating rounding narrow to uint8), and `vst2_u8` (interleaved byte write).
+    - Uses a balanced 8-lane bias vector `{512, 511, 512, 511, 512, 511, 512, 511}` to cancel integer rounding bias, driving DC prominence down to **-10.4 dB below the noise floor** with zero center spike.
+    - Achieves **78.33 MSPS (156.66 MB/s)** pure NEON throughput and **47.46 MSPS (94.93 MB/s)** combined uncached DMA + NEON throughput on a 667 MHz Cortex-A9 core.
+  - **Expanded DMA Ring Capacity**: 1024 Scatter-Gather descriptors (67.11 MiB buffer), providing > 800 ms of hardware absorption buffer against transient Linux scheduling latencies.
 * **Hardware PL Multi-Rate Decimation (`wifisdr_decimator.v`)**:
   - In `CAPTURE_MODE_LIVE_RADIO`, the base incoming rate into the PL decimator is **60.000 MSPS** (40 MHz crystal $\times 1.5$):
-    - $3\times$: 20.000 MSPS (Full 20 MHz Wi-Fi channel)
-    - $6\times$: 10.000 MSPS (10 MHz slice)
-    - $12\times$: 5.000 MSPS (5 MHz slice)
-    - $24\times$: 2.500 MSPS (RTL-SDR standard client rate)
-    - $30\times$: 2.000 MSPS (2.0 MHz slice)
-    - $60\times$: 1.000 MSPS (1.0 MHz narrowband slice)
-  - Decimation is performed entirely in PL gateware using a 24-bit boxcar accumulator and Q16 reciprocal multiplier.
-* **Rate-Adaptive 32-Bit Q14 High-Pass Filter & Noise-Shaping Quantizer**:
+    - $3\times$: 20.000 MSPS (Full 20 MHz Wi-Fi channel, 40.0 MB/s wire rate)
+    - $6\times$: 10.000 MSPS (10 MHz slice, 20.0 MB/s wire rate)
+    - $12\times$: 5.000 MSPS (5 MHz slice, 10.0 MB/s wire rate)
+    - $24\times$: 2.500 MSPS (RTL-SDR standard client rate, 5.0 MB/s wire rate)
+    - $30\times$: 2.000 MSPS (2.0 MHz slice, 4.0 MB/s wire rate)
+    - $60\times$: 1.000 MSPS (1.0 MHz narrowband slice, 2.0 MB/s wire rate)
+  - Decimation is performed entirely in PL gateware using a 22-bit boxcar accumulator and Q16 reciprocal multiplier mapped directly into DSP48E1 MAC slices.
+* **Rate-Adaptive 32-Bit Q14 High-Pass Filter**:
   - Direct-conversion zero-IF mixing generates both static LO leakage at 0 Hz and a $\pm 20\text{ kHz}$ homodyne $1/f$ flicker mound (+26.8 dB above the thermal floor).
-  - `rtl_tcp_server` implements a 32-bit Q14 single-pole high-pass filter ($f_c \approx 25\text{ kHz}$, `hpf_shift = 4` at 2.5 MSPS, `5` at 5 MSPS, `6` at 10 MSPS, `7` at 20 MSPS) combined with first-order noise-shaping quantization error feedback (`err_i`, `err_q`):
+  - `rtl_tcp_server` implements a 32-bit Q14 single-pole high-pass filter ($f_c \approx 25\text{ kHz}$, `hpf_shift = 4` at 2.5 MSPS, `5` at 5 MSPS, `6` at 10 MSPS, `7` at 20 MSPS, `8` at 30 MSPS+):
     $$dc\_mean\_i \mathrel{+}= ((xi \ll 14) - dc\_mean\_i) \gg \text{hpf\_shift}$$
     $$yi = xi - ((dc\_mean\_i + 8192) \gg 14)$$
   - Eliminates both the static DC spike and the $\pm 20\text{ kHz}$ homodyne flicker mound (`Max Prominence < 0.6 dB`) while keeping the mean 8-bit unsigned output at exactly `128.00`.

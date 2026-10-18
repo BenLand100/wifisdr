@@ -27,7 +27,15 @@ start() {
     chmod 666 /dev/uio* 2>/dev/null || true
     chmod 660 /dev/mem 2>/dev/null || true
 
-    # 3. Ensure Ethernet is configured
+    # 3. Ensure Ethernet is configured & network buffers tuned for Gigabit streaming
+    sysctl -w net.core.wmem_max=16777216 >/dev/null 2>&1 || true
+    sysctl -w net.core.rmem_max=16777216 >/dev/null 2>&1 || true
+    sysctl -w net.core.wmem_default=4194304 >/dev/null 2>&1 || true
+    sysctl -w net.core.rmem_default=4194304 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.tcp_wmem="4096 4194304 16777216" >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.tcp_rmem="4096 4194304 16777216" >/dev/null 2>&1 || true
+    sysctl -w net.core.netdev_max_backlog=10000 >/dev/null 2>&1 || true
+
     if ! ifconfig eth0 2>/dev/null | grep -q "inet "; then
         echo "[WiFiSDR] Configuring eth0 via DHCP (with static fallback 192.168.1.100)..."
         udhcpc -i eth0 -n -t 5 -q 2>/dev/null || ifconfig eth0 192.168.1.100 netmask 255.255.255.0 up
