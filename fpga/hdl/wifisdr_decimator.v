@@ -123,32 +123,39 @@ module wifisdr_decimator (
         end
     end
 
-    // 24-bit signed accumulators (supports up to 64 sums of 16-bit values without overflow)
-    reg signed [23:0] acc_i;
-    reg signed [23:0] acc_q;
+    // 22-bit signed accumulators (supports up to 64 sums of 16-bit values: max +/- 2,097,152)
+    reg signed [21:0] acc_i;
+    reg signed [21:0] acc_q;
     reg [6:0]         sub_cnt;
 
     // 16,384-sample packet counter for AXI DMA S2MM descriptor alignment
     reg [13:0]        pkt_sample_cnt;
 
-    wire signed [23:0] ext_i = {{8{in_sample_i[15]}}, in_sample_i};
-    wire signed [23:0] ext_q = {{8{in_sample_q[15]}}, in_sample_q};
+    wire signed [21:0] ext_i = {{6{in_sample_i[15]}}, in_sample_i};
+    wire signed [21:0] ext_q = {{6{in_sample_q[15]}}, in_sample_q};
 
-    wire signed [23:0] next_sum_i = acc_i + ext_i;
-    wire signed [23:0] next_sum_q = acc_q + ext_q;
+    wire signed [21:0] next_sum_i = acc_i + ext_i;
+    wire signed [21:0] next_sum_q = acc_q + ext_q;
 
-    // Q16 reciprocal multiplication and symmetric rounding
-    wire signed [41:0] prod_i = next_sum_i * $signed({1'b0, recip_q16});
-    wire signed [41:0] prod_q = next_sum_q * $signed({1'b0, recip_q16});
-    wire signed [41:0] rounded_i = prod_i + 42'sd32768;
-    wire signed [41:0] rounded_q = prod_q + 42'sd32768;
+    // Register reciprocal to break static control timing path from AXI register
+    reg signed [17:0] recip_r;
+    always @(posedge clk) begin
+        if (reset)
+            recip_r <= 18'sd65536;
+        else
+            recip_r <= $signed({1'b0, recip_q16});
+    end
+
+    // Direct DSP48E1 multiply-accumulate with rounding
+    (* use_dsp = "yes" *) wire signed [39:0] rounded_i = next_sum_i * recip_r + 40'sd32768;
+    (* use_dsp = "yes" *) wire signed [39:0] rounded_q = next_sum_q * recip_r + 40'sd32768;
     wire signed [15:0] next_avg_i = rounded_i[31:16];
     wire signed [15:0] next_avg_q = rounded_q[31:16];
 
     always @(posedge clk) begin
         if (reset) begin
-            acc_i          <= 24'sd0;
-            acc_q          <= 24'sd0;
+            acc_i          <= 22'sd0;
+            acc_q          <= 22'sd0;
             sub_cnt        <= 7'd0;
             pkt_sample_cnt <= 14'd0;
             out_data       <= 32'd0;

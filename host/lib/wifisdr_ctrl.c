@@ -82,12 +82,12 @@ int wifisdr_ctrl_set_mode(wifisdr_ctrl_t *ctx, wifisdr_test_mode_t mode, uint8_t
     }
 
     if (ctx->is_mock) {
-        ctx->mock_cr = (ctx->mock_cr & (WIFISDR_CR_ESP_RST_N | WIFISDR_CR_DECIM_MASK)) | cr_val;
+        ctx->mock_cr = (ctx->mock_cr & (WIFISDR_CR_ESP_RST_N | WIFISDR_CR_ESP_BOOT_N | WIFISDR_CR_DECIM_MASK)) | cr_val;
         return 0;
     }
 
     uint32_t cur_cr = ctx->regs[WIFISDR_REG_CR / 4];
-    ctx->regs[WIFISDR_REG_CR / 4] = (cur_cr & (WIFISDR_CR_ESP_RST_N | WIFISDR_CR_DECIM_MASK)) | cr_val;
+    ctx->regs[WIFISDR_REG_CR / 4] = (cur_cr & (WIFISDR_CR_ESP_RST_N | WIFISDR_CR_ESP_BOOT_N | WIFISDR_CR_DECIM_MASK)) | cr_val;
     return 0;
 }
 

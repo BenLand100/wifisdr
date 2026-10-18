@@ -194,28 +194,26 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
     - Sends `STOP` to ESP32 over UART, returning radio to idle standby.
     - Halts AXI DMA engine (`dma_ring_stop()`) and flushes FPGA FIFOs.
     - Eliminates ring buffer exhaustion and DMA deadlocks that occur if the pipeline runs indefinitely with no network consumer.
-* **Network Socket Hardening & Flow Control**:
+* **Network Socket Hardening, Decoupled TX Queue & 8-Word AXI Burst Copy**:
   - `TCP_NODELAY = 1`: Disables Nagle's algorithm to eliminate network buffering latency.
-  - `SO_SNDBUF = 2 MiB`: Expands kernel socket send buffer to smooth network jitter and bursty client reads.
-  - `send_all()` with Congestion Backpressure: Retries up to 1000 ms on transient socket congestion (`EAGAIN` / `EWOULDBLOCK`) rather than dropping partial packets, preserving strict I/Q byte parity and continuous audio demodulation.
+  - `SO_SNDBUF = 4 MiB`: Expands kernel socket send buffer to smooth network jitter and bursty GUI client reads.
+  - **Decoupled Producer-Consumer Ring Queue (`TX_QUEUE_DEPTH = 128`, 4 MiB)**: Separates DMA buffer acquisition and DSP filtering (`serve_client` producer) from TCP socket transmission (`client_tx_worker` consumer) so transient network backpressure never stalls AXI DMA acquisition.
+  - **8-Word (`ldmia` / `stmia`) AXI Burst Copy (`fast_axi_burst_copy`)**: Reads uncached `/dev/mem` (`O_SYNC`) DMA buffers in 32-byte (8-word) AXI bursts into a 4 KiB L1-cached stack chunk prior to DSP processing, raising Cortex-A9 host throughput from 5.1 MSPS to **39.32 MSPS (75.0 MB/s)**.
 * **Hardware PL Multi-Rate Decimation (`wifisdr_decimator.v`)**:
-  - In `CAPTURE_MODE_LIVE_RADIO`, the base incoming rate into the PL decimator is **20.00 MSPS** (direct physical ADC dump engine):
-    - $1\times$: 20.0 MSPS (Full 20 MHz slice)
-    - $2\times$: 10.0 MSPS (10 MHz slice)
-    - $4\times$: 5.0 MSPS (5 MHz slice)
-    - $8\times$: 2.5 MSPS (RTL-SDR standard client rate)
-    - $16\times$: 1.25 MSPS (Narrowband slice)
-    - $32\times$: 625 kSPS
-    - $64\times$: 312.5 kSPS
-  - In test generator mode, base clock is 80.0 MSPS.
-  - Decimation is performed entirely in PL gateware, keeping CPU utilization under 5%.
-* **Real-Time Ultra-Narrow Exponential Moving Average (EMA) DC Subtractor**:
-  - Direct-conversion zero-IF mixing generates an unavoidable static carrier LO leakage bias centered at 0 Hz.
-  - Previous IIR high-pass filters ($f_c \ge 10\text{ kHz}$) notched out too wide a frequency swath (~40 FFT bins), creating a visible "divot" crater in SDR waterfalls.
-  - `rtl_tcp_server` implements an ultra-narrow Exponential Moving Average (EMA) DC subtractor ($f_c \approx 12\text{ Hz}$ at 2.5 MSPS, Shift 15, time constant ~13.1 ms):
-    $$dc\_mean\_i \mathrel{+}= ((xi \ll 16) - dc\_mean\_i) \gg 15$$
-    $$yi = xi - ((dc\_mean\_i + 32768) \gg 16)$$
-  - Dynamically computes and subtracts the exact running DC scalar offset without notching any adjacent baseband frequencies, delivering a flat waterfall noise floor without either a DC spike or a center divot crater.
+  - In `CAPTURE_MODE_LIVE_RADIO`, the base incoming rate into the PL decimator is **60.000 MSPS** (40 MHz crystal $\times 1.5$):
+    - $3\times$: 20.000 MSPS (Full 20 MHz Wi-Fi channel)
+    - $6\times$: 10.000 MSPS (10 MHz slice)
+    - $12\times$: 5.000 MSPS (5 MHz slice)
+    - $24\times$: 2.500 MSPS (RTL-SDR standard client rate)
+    - $30\times$: 2.000 MSPS (2.0 MHz slice)
+    - $60\times$: 1.000 MSPS (1.0 MHz narrowband slice)
+  - Decimation is performed entirely in PL gateware using a 24-bit boxcar accumulator and Q16 reciprocal multiplier.
+* **Rate-Adaptive 32-Bit Q14 High-Pass Filter & Noise-Shaping Quantizer**:
+  - Direct-conversion zero-IF mixing generates both static LO leakage at 0 Hz and a $\pm 20\text{ kHz}$ homodyne $1/f$ flicker mound (+26.8 dB above the thermal floor).
+  - `rtl_tcp_server` implements a 32-bit Q14 single-pole high-pass filter ($f_c \approx 25\text{ kHz}$, `hpf_shift = 4` at 2.5 MSPS, `5` at 5 MSPS, `6` at 10 MSPS, `7` at 20 MSPS) combined with first-order noise-shaping quantization error feedback (`err_i`, `err_q`):
+    $$dc\_mean\_i \mathrel{+}= ((xi \ll 14) - dc\_mean\_i) \gg \text{hpf\_shift}$$
+    $$yi = xi - ((dc\_mean\_i + 8192) \gg 14)$$
+  - Eliminates both the static DC spike and the $\pm 20\text{ kHz}$ homodyne flicker mound (`Max Prominence < 0.6 dB`) while keeping the mean 8-bit unsigned output at exactly `128.00`.
 * **Stall & Ring Overrun Recovery**:
   - Dynamic DMA ring reset (`dma_ring_reset()`): If consumer drops behind and AXI DMA exhausts descriptors, the ring resets descriptor statuses and restarts DMA.
   - Consecutive Timeout Recovery: After 10 consecutive DMA timeouts (1000 ms), the server triggers an FPGA FIFO flush (`wifisdr_ctrl_reset()`) and DMA re-arm to clear any PL stall.

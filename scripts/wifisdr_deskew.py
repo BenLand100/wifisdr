@@ -71,7 +71,7 @@ def main():
         sys.exit(1)
     if not diag["active"]:
         print("WARNING: Stream is not active. Attempting to start ESP32 streaming...")
-        subprocess.run(["./scripts/esp_ctl.py", "start"])
+        run_remote("wifisdr-ctl --esp-start")
         time.sleep(0.5)
 
     # 1. Reset phase tracking to 0

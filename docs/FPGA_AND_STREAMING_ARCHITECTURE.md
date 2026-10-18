@@ -32,13 +32,13 @@ The ESP32 transmits units alternating between Lane 0 and Lane 1:
 * Each unit on the wire consists of:
   * **Marker**: `0xFF` held for 240 cycles (1 µs), then `0x00`.
   * **Header**: 8 bytes (32-bit sequence word, 32-bit layout word).
-  * **Payload**: 40-byte groups (each group carries 16 IQ pairs; 32 bytes low 16 bits + 8 bytes high nibbles). Emitted in 91 cycles per group (120 MHz byte rate).
+  * **Payload**: 40-byte groups (each group carries 16 IQ pairs whitened by `+0x000556AA`; 32 bytes low 16 bits + 8 bytes high nibbles). Emitted in 95 cycles per group (120 MHz byte rate, `GROUP_GAP = 17`).
   * **Trailer**: 8 bytes (32-bit running checksum, 32-bit end marker `0xA5FAA96D`).
 
 ### FPGA Pipeline Stages
 1. **`link_lane` (x2)**:
    * Detects the marker's falling edge to lock frame alignment.
-   * Tracks the fixed 91-cycle kernel schedule, sampling each byte in the center of its 2-cycle hold time.
+   * Tracks the fixed 95-cycle kernel schedule (`GROUP_GAP = 17`), sampling each byte in the center of its 2-cycle hold time.
    * Validates header structure (version, unit length, sequence parity matching lane).
    * Verifies the 32-bit additive checksum and end marker.
 2. **`link_unpack` (x2)**:
@@ -49,6 +49,7 @@ The ESP32 transmits units alternating between Lane 0 and Lane 1:
    * Reads sequence words and outputs units strictly in chronological sequence (0, 1, 2, 3...).
    * If a unit was dropped or corrupt, marks the exact sample gap.
 4. **`wifisdr_axis_top`**:
+   * Reverses the 20-bit SIMD bus-whitening offset (`raw_pair = reorder_pair - 20'h556AA`).
    * Sign-extends 10-bit I and Q to 16-bit `{Q[15:0], I[15:0]}` (32-bit word).
    * Generates standard AXI4-Stream (`tdata`, `tvalid`, `tready`, `tlast`).
 
@@ -523,24 +524,39 @@ This deficit empties SDR++ audio playback buffers every 50–100 ms, causing rhy
 3. **PL Output Dropping Cascade**:
    When the daemon blocked on `send()`, the PL output FIFO backed up. `wifisdr_axis_out.v` dropped entire 64 KiB frames (`overflow_flag = 1`), permanently destroying streaming continuity.
 
-### 3. Decoupled Asynchronous Streaming Engine
+### 3. Decoupled Asynchronous Streaming Engine & 8-Word AXI Burst Copy
 To guarantee wire-speed delivery without DMA backpressure:
-* **Dedicated Network Worker Thread**: Separates DMA ring acquisition from TCP socket transmission. DMA acquires continuously into a circular queue.
-* **Large Socket Send Buffers**: Configure `SO_SNDBUF = 4194304` (4 MiB) and `TCP_NODELAY = 1` to buffer bursts without throttling the DMA pipeline.
-* **Optimized 32-Bit Conversion**: Replaces 64-bit operations with single-instruction 32-bit shifts and saturations, utilizing Cortex-A9 DSP instructions or NEON SIMD.
+* **Dedicated Network Worker Thread (`client_tx_worker`)**: Separates DMA ring acquisition from TCP socket transmission using a 128-slot (4 MiB) lock-protected circular packet queue.
+* **Large Socket Send Buffers**: Configures `SO_SNDBUF = 4194304` (4 MiB) and `TCP_NODELAY = 1` to absorb GUI rendering pauses without throttling the DMA pipeline.
+* **Uncached `/dev/mem` 8-Word (`ldmia` / `stmia`) AXI Burst Copy**:
+  - Mapping `/dev/mem` with `O_SYNC` maps the DDR3 DMA ring (`0x30010000`) as Strongly-Ordered / Device uncached memory. Individual 32-bit loads (`ldr`) incur a ~180 ns AXI bus round-trip latency per word (~5.5 MSPS ceiling).
+  - `fast_axi_burst_copy()` uses inline ARM `ldmia %[s]!, {r0-r7}` / `stmia %[d]!, {r0-r7}` instructions to issue 8-word (32-byte) AXI bursts from uncached DDR3 into a 4 KiB L1-cached stack buffer before running the 32-bit DSP loop, increasing Cortex-A9 host throughput capacity from **5.1 MSPS to 39.32 MSPS (75.0 MB/s)** — a **7.7x speedup**.
+* **Non-Blocking UART & Thread Shutdown**:
+  - Replaced `pthread_cancel` and `tcdrain()` with `poll()` + `shutdown(client_fd, SHUT_RDWR)` so client disconnects and reconnects never hang or deadlock mutexes.
+  - On the ESP32 (`capture.c`), `send_response()` skips blocking `printf`/`fflush(stdout)` over USB JTAG while `s_streaming_active` is true, preventing Core 0 stalls when no USB CDC host is reading `/dev/ttyACM0`.
 
-### 4. ESP32 16-Sample Invariant & Zero-Padding Elimination
-In `esp32/main/capture.c`, `first` was previously set to arbitrary unaligned write indices (`write_index`). In `prepare_descriptor`, this triggered head/tail padding:
-```c
-if (head) {
-    for (unsigned i = 0; i < head; i++) p[head_at + i] = p[first + i];
-    for (unsigned i = head; i < 16; i++) p[head_at + i] = 0; // ZEROES INSERTED!
-}
-```
-* **Fix**: Force `first` and `s_ring.start` to advance strictly in exact multiples of 15,360 ($960 \times 16$). Because $15,360 \pmod{16} \equiv 0$, `head` and `tail` are identically 0, completely eliminating zero-padding and preserving sub-ADC phase synchronism.
+### 4. ESP32 Strict 16-Sample Invariant, SRAM Bank Isolation & SIMD Bus Whitening
+1. **Strict 16-Sample Live Buffer Alignment (`esp32/main/capture.c`)**:
+   - Forces `first = s_ring.start[my_bank] & ~15u`, `end = write_index & ~15u`, and `count = (end - first) & RING_MASK` in `CAPTURE_MODE_LIVE_RADIO`.
+   - Because `first` and `count` are exact multiples of 16 on every unit, `head == 0` and `tail == 0` identically; zero-padding is completely eliminated and 16-phase sub-ADC calibration remains 100% phase-locked.
+2. **SRAM0 / SRAM1 Instruction Bank Isolation & Loop-Wide Interrupt Masking**:
+   - `transmit_lane0` is linked 100% inside Instruction-Only **SRAM0** (`0x40376E00..0x4037751E < 0x40378000`) and `transmit_lane1` is linked 100% inside **SRAM1** (`0x40378000..0x4037871E >= 0x40378000`), while `capture.c` executes from Flash ICache and `rsil 15` masks the 100 Hz FreeRTOS tick ISR across the entire streaming loop.
+3. **20-Bit SIMD Bus Whitening (`+0x000556AA`) & `GPIO_DRIVE_CAP_1` Slew Control**:
+   - Shifts two's complement zero-crossings (`I + 682`, `Q + 341`) via `ee.vadds.s32` in `transmit_impl.inc` and reverses via `- 20'h556AA` in `wifisdr_axis_top.v`, combined with 10 mA `GPIO_DRIVE_CAP_1` data pin drive, completely eliminating SSO ground bounce and MMCM unlock at high gain.
 
 ### 5. Direct-Conversion Homodyne 1/f Flicker Mound Mitigation
 Direct-conversion (zero-IF) RF receivers exhibit prominent 1/f flicker noise and residual carrier leakage that forms a $\pm 20\text{ kHz}$ hump (+26.8 dB above floor) around DC.
 * Because SDR++ auto-ranges waterfall color palettes to the peak power, this +27 dB mound suppresses legitimate over-the-air RF signals into dark blue.
-* Applying a proper high-pass filter ($f_c \approx 25\text{ kHz}$) before waterfall rendering flattens the passband noise floor, restoring over-the-air dynamic range.
+* `rtl_tcp_server` implements a rate-adaptive 32-bit Q14 first-order high-pass filter ($f_c \approx 25\text{ kHz}$, `hpf_shift = 4` at 2.5 MSPS, `5` at 5 MSPS, `6` at 10 MSPS, `7` at 20 MSPS) combined with 32-bit first-order noise-shaping error feedback (`err_i`, `err_q`), flattening the passband noise floor (`Max Prominence = -21.5 dB`) and restoring full over-the-air dynamic range.
+
+### 6. Cycle-Exact Fragment Trailer Gap Reconciliation & Decimator Timing Closure
+1. **Cycle-Exact Trailer Gap Table (`link_lane.v`)**:
+   - In 1-fragment units (`first + count <= 16384`), the ESP32 transmitter skips empty fragment 2 (`beqi a5, 2` taken branch + direct fall-through into `beqz a4`, taking 17 cycles) and empty fragment 3 (`j .Lfragment_loaded`, taking 18 cycles) before the 8-cycle trailer write. Total gap from last payload byte: $8 + 18 + 17 + 2 = 45$ cycles.
+   - In 2-fragment units (`first + count > 16384`), fragment 2 finishes and only skips empty fragment 3 (18 cycles) plus trailer write (8 cycles) + 2 TIE pipeline latency cycles = $28$ cycles.
+   - Setting `trailer_gap = fragment == 1 ? 45 : 28` aligns both 1-fragment and 2-fragment units bit-for-bit with the physical bus, eliminating Link Checksum and End Marker mismatch errors (`L0 Csum=0, L1 Csum=0, End Errors=0`).
+2. **DSP48 Multi-Rate Decimator Timing Closure**:
+   - Reduced the decimator accumulator from 24 bits to 22 bits (mathematically guaranteed never to overflow for $M \le 64$: $64 \times 32767 = 2,097,088 < 2^{21}$).
+   - Pre-registered the Q16 reciprocal from the static AXI-Lite control register to eliminate long cross-clock control paths into the DSP48 multiplier.
+   - Formulated direct DSP48E1 multiply-accumulate with symmetric rounding (`rounded_i = next_sum_i * recip_r + 40'sd32768`), achieving timing closure with `WNS = +0.137 ns` and `WHS = +0.015 ns` under the `Performance_Explore` directive.
+
 

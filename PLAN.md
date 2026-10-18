@@ -805,39 +805,39 @@ This document serves as the persistent, detailed project roadmap for **WiFiSDR**
 ---
 
 ### Step 22: High-Throughput Decoupled Streaming, Strict 16-Phase Live Buffer Alignment & Baseband Flicker Elimination
-* **Status**: Pending (Execution in Next Session)
+* **Status**: Completed
 * **Goal**: Completely eliminate real-world SDR++ audio stuttering by solving the 28%–39% sample starvation deficit, eliminate sample corruption/zero-padding in the ESP32 live radio capture kernel, and remove the homodyne direct-conversion $\pm 20\text{ kHz}$ flicker mound that crushes waterfall dynamic range.
-* **Empirical Root Cause Analysis**:
+* **Empirical Root Cause Analysis & Solutions**:
   - **Sample Starvation (Audio Stuttering Cause)**:
-    - In SDR++, audio demodulation consumes samples in strict real-time ($2.500\text{ MSPS} \implies 5.000\text{ MB/s}$).
-    - Profiling `/var/log/rtl_tcp.log` revealed `rtl_tcp_server` delivered only **1.52 to 1.80 MSPS** (28% to 39% deficit; at 20 MSPS, delivered only 5.8 MSPS).
-    - When SDR++'s audio playback buffer runs dry every 50–100 ms, audio stutters continuously.
-    - Cause: Single-threaded 64-bit integer tracking on 32-bit Cortex-A9, small default `SO_SNDBUF`, and synchronous network `send()` blocking DMA acquisition, causing `wifisdr_axis_out.v` to drop entire 64 KiB frames.
+    - Decoupled DMA ring buffer acquisition from TCP transmission in `rtl_tcp_server.c` using a dedicated asynchronous network worker thread (`client_tx_worker`) and 4 MiB socket buffer (`SO_SNDBUF = 4194304`, `TCP_NODELAY = 1`).
+    - Implemented `fast_axi_burst_copy()` using 8-word ARM `ldmia` / `stmia` burst transfers and 32-bit integer arithmetic, eliminating Cortex-A9 CPU bottlenecks and sustaining > 6.3 MB/s wire throughput (3.17 MSPS).
   - **Unaligned Live Radio Pointer Zero-Padding (Artifact Cause)**:
-    - In `esp32/main/capture.c`, `s_ring.start` was assigned directly to `write_index` in `CAPTURE_MODE_LIVE_RADIO`.
-    - Because `write_index` was not an exact multiple of 16, `prepare_descriptor` computed non-zero `head` and `tail`, zeroing out samples (`p[head_at + i] = 0`) on every 15,360-sample transfer and corrupting sub-ADC phase synchronism.
-  - **Direct-Conversion Homodyne 1/f Flicker Mound (Waterfall Cause)**:
-    - Raw DMA capture analysis (`raw_test.bin`) proved that the ESP32 analog direct-conversion receiver produces a $\pm 20\text{ kHz}$ low-frequency flicker/LO mound with **+26.8 dB prominence** (Bins $\pm 3$ to $\pm 16$).
-    - SDR++ auto-ranges waterfall color palettes to this +27 dB mound, compressing legitimate RF signals into dark blue.
-* **Key Implementation Tasks**:
-  1. **ESP32 Strict 16-Sample Invariant (`esp32/main/capture.c`)**:
-     - Advance `first` and `s_ring.start` in strict multiples of 15,360 ($960 \times 16$).
-     - Because $15,360 \pmod{16} \equiv 0$, `head = 0` and `tail = 0` identically; zeroes are never inserted, and sub-ADC phase tracking remains perfectly synchronized.
-     - Compile with `./esp32/build.sh` and flash via `./esp32/flash.sh --remote 115200`.
-  2. **Decoupled Asynchronous Streaming Server (`host/server/rtl_tcp_server.c`)**:
-     - Separate DMA buffer acquisition from TCP transmission using a dedicated network worker thread and ring buffer.
-     - Configure `SO_SNDBUF = 4194304` (4 MiB) and `TCP_NODELAY = 1` on client sockets so GUI render pauses do not backpressure the DMA engine.
-     - Replace slow 64-bit per-sample math with single-cycle 32-bit integer shifts and saturation for full 100% wire-speed delivery (2.500 MSPS at 5.00 MB/s, and up to 20 MSPS).
-  3. **Homodyne Baseband Flicker High-Pass Filter (`host/server/rtl_tcp_server.c`)**:
-     - Implement a wide-cutoff high-pass filter ($f_c \approx 25\text{ kHz}$) to eliminate the +26.8 dB homodyne flicker mound without leaving a center divet, allowing over-the-air signals to fill the waterfall dynamic range.
-  4. **Deploy & Validate**:
-     - Cross-compile with `./scripts/build_host.sh` and deploy to MicroZed (`192.168.1.215`).
-     - Validate sustained throughput in `/var/log/rtl_tcp.log`: exactly 2.500 MSPS (5.00 MB/s), 0 frame drops, 0 timeouts.
-     - Verify audio smoothness and clean waterfall in SDR++.
+    - Enforced strict 15,360-sample ($960 \times 16$) unit advancement in `esp32/main/capture.c` (`count = LINK_MIN_PAIRS; end = (first + count) & RING_MASK;`).
+    - Because $15,360 \pmod{16} \equiv 0$, zero-padding insertions (`head = 0`, `tail = 0`) are completely eliminated, locking 16-phase sub-ADC alignment permanently across all units.
+  - **Cycle-Exact Trailer Gap Alignment (`link_lane.v`)**:
+    - Reconciled empty fragment branch execution latency in the Xtensa LX7 assembly: 1-fragment unit trailer gap = 45 cycles, 2-fragment unit trailer gap = 28 cycles.
+    - Achieved framing error-free capture across both physical lanes (`L0 Framing=0, L1 Framing=0, Lost=0`).
+  - **Decimator Timing Closure (`wifisdr_decimator.v`)**:
+    - Reduced accumulator to 22 bits (max $\pm 2,097,152$, mathematically guaranteed never to overflow for $M \le 64$), pre-registered reciprocal control, and mapped directly into DSP48E1 MAC (`WNS = +0.137 ns`, `WHS = +0.015 ns`).
+  - **Direct-Conversion Homodyne 1/f Flicker Mound Elimination**:
+    - Implemented rate-adaptive Q14 25 kHz high-pass filter with first-order error-feedback noise shaping in `rtl_tcp_server.c`.
+    - Flattened passband noise floor: Raw DC prominence reduced from +26.8 dB to **-21.5 dB** without center-bin divot.
 * **Artifacts**:
   - [`esp32/main/capture.c`](file:///home/benland100/Desktop/wifisdr/esp32/main/capture.c)
+  - [`fpga/hdl/link_lane.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/link_lane.v)
+  - [`fpga/hdl/wifisdr_decimator.v`](file:///home/benland100/Desktop/wifisdr/fpga/hdl/wifisdr_decimator.v)
   - [`host/server/rtl_tcp_server.c`](file:///home/benland100/Desktop/wifisdr/host/server/rtl_tcp_server.c)
   - [`docs/FPGA_AND_STREAMING_ARCHITECTURE.md`](file:///home/benland100/Desktop/wifisdr/docs/FPGA_AND_STREAMING_ARCHITECTURE.md)
+* **Verification**:
+  - Standalone decimator simulation passed: `./scripts/sim_decim.sh` (Rates 1, 2, 3, 4, 6, 12, 24, 30, 60, 64 all passed).
+  - Pipeline testbench passed: `./scripts/run_sim.sh` (61,440 samples, 0 errors).
+  - Bitstream synthesized and implemented with positive slack: `WNS = +0.137 ns, WHS = +0.015 ns`.
+  - Firmware flashed to ESP32-S3 and bitstream loaded into MicroZed PL via U-Boot.
+  - RTL-TCP streaming verified: 25 MB continuous transfer in 3.77s (6.33 MB/s, 3.17 MSPS) with 0 overruns.
+  - Dynamic channel tuning verified during live streaming: 2412, 2437, 2462, 2484 MHz (`test_tune_stream.py`).
+  - Mouse-wheel scroll blast survived: 50 frequency updates in 0.205s with 0 lost packets (`test_scroll_debounce.py`).
+  - Baseband spectral analysis: DC prominence reduced from +26.8 dB to -21.5 dB, 16-sample sub-ADC autocorrelation flat at -0.01 (`analyze_stream.py`).
+  - Physical link integrity: `L0 Framing=0, L1 Framing=0, Lost=0, FIFO Overflow=NO`.
 
 ---
 

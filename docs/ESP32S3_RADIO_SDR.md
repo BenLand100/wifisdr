@@ -214,10 +214,10 @@ To stream raw data off-chip at rates exceeding standard SPI/I2S/USB interfaces (
 * **Dual-Core 16-Bit Parallel Bus**:
   - **Core 0** drives 8 pins (Lane 0): GPIO `4, 5, 6, 7, 15, 16, 17, 18`.
   - **Core 1** drives 8 pins (Lane 1): GPIO `3, 46, 9, 10, 11, 12, 13, 14`.
-* **Xtensa PIE Vector Bit Packing**:
-  Each core uses 128-bit vector instructions (`ee.vld.128.ip`, `ee.vunzip.16`, `ee.vunzip.8`) and zero-overhead hardware loops (`wsr.lcount`) to pack 16 10-bit IQ pairs into 40 bytes.
+* **Xtensa PIE Vector Bit Packing & Bus Whitening**:
+  Each core uses 128-bit vector instructions (`ee.vld.128.ip`, `ee.vadds.s32`, `ee.vunzip.16`, `ee.vunzip.8`) and zero-overhead hardware loops (`wsr.lcount`) to apply a 20-bit bus-whitening offset (`+0x000556AA`) and pack 16 10-bit IQ pairs into 40 bytes.
 * **Cycle-Exact Output Cadence**:
-  40 bytes are emitted in exactly **91 CPU cycles**, holding each byte for **2 clock cycles** ($120\text{ MHz}$ byte rate per lane), providing $2 \times 120\text{ MB/s} = 240\text{ MB/s}$ aggregate raw bus bandwidth.
+  40 bytes are emitted in exactly **95 CPU cycles**, holding bytes `0..38` for **2 clock cycles** ($120\text{ MHz}$ byte rate per lane) and byte `39` for 17 cycles (18 on the first group of a $\ge 3$-group fragment), providing $2 \times 120\text{ MB/s} = 240\text{ MB/s}$ peak raw bus bandwidth.
 
 ---
 
@@ -278,10 +278,7 @@ Over the course of developing WiFiSDR, multiple undocumented silicon quirks and 
 * **Why Standard High-Pass Filters Fail**:
   Applying a standard single-pole high-pass IIR filter with $f_c \approx 25\text{ kHz}$ notches out a 50 kHz swath across ~40 FFT bins in a 2048-point FFT at 2.5 MSPS. This creates a prominent, hollow "divot" crater in the waterfall.
 * **Correct Solution**:
-  Use an **ultra-narrow Exponential Moving Average (EMA) DC subtractor** ($f_c \approx 12\text{ Hz}$ at 2.5 MSPS, Shift 15, $\tau \approx 13.1\text{ ms}$):
-  $$dc\_mean\_i \mathrel{+}= ((xi \ll 16) - dc\_mean\_i) \gg 15$$
-  $$yi = xi - ((dc\_mean\_i + 32768) \gg 16)$$
-  This subtracts the true scalar DC offset without notching or distorting legitimate adjacent baseband signals.
+  Use an **ultra-narrow Exponential Moving Average (EMA) DC subtractor** ($f_c \approx 12\text{ Hz}$ at 2.5 MSPS, Shift 15, $\tau \approx 13.1\text{ ms}$) when preserving narrow DC tones, or a rate-adaptive 32-bit Q14 high-pass filter ($f_c \approx 25\text{ kHz}$) combined with first-order noise-shaping quantization when suppressing the direct-conversion $\pm 20\text{ kHz}$ homodyne $1/f$ flicker mound.
 
 ### 7.3 High-Rate Scroll Retune Storms
 * **Symptom**: Rapid mouse-wheel scrolling across frequencies in SDR++ causes the ESP32 to freeze, disconnect, or fail to achieve PLL lock.
@@ -320,6 +317,19 @@ Over the course of developing WiFiSDR, multiple undocumented silicon quirks and 
   1. **Fast PLL Tracking Window**: `radio_set_frequency` performs a fast local search ($\pm 16$ codes around the last known lock capacitor) in $< 700\ \mu\text{s}$ (a **50x speedup**), seamlessly falling back to full 512 sweep only on major band changes.
   2. **Quiet-Time Scroll Debouncing**: The tuner worker waits until 50 ms of consecutive quiet time has elapsed before issuing the `FREQ` command to the radio.
   3. **First-Order Noise-Shaping Error Feedback**: Adding error diffusion $err_i = val_i - ((v_i - 128) \ll 2)$ mathematically forces the mean unsigned output to exactly $128.000$, flattening the center passband profile to $+1.1\text{ dB}$ of the noise floor without carving a divet.
+
+### 7.6 Two's Complement Zero-Crossing SSO Ground Bounce, SIMD Bus Whitening (`+0x000556AA`), & SRAM0/SRAM1 Instruction Bank Isolation
+* **Symptom**: In `CAPTURE_MODE_LIVE_RADIO`, two subtle hardware-level issues caused periodic unit drops (`Lost > 0`, `L1 Framing > 0`) and occasional Zynq MMCM unlock (`stat_pll_locked = 0`) at high RF/BB gain (`GAIN 48`):
+  1. **Instruction Fetch SRAM1 Bank Collision & FreeRTOS 100 Hz Tick ISR**:
+     - ESP32-S3 Internal SRAM0 (`0x40370000..0x40377FFF`) is a dedicated 32 KiB instruction-only bank, whereas SRAM1 (`0x40378000..0x4037FFFF`) is a single-ported 32 KiB instruction/data bank.
+     - Using `.balign 4096` on `transmit_lane1` caused GNU `ld` to align the entire `.iram0.text` output section to `0x40375000`, pushing the tail of `transmit_lane0` (`0x40377A40..0x40378132`) across the `0x40378000` boundary into SRAM1. Furthermore, unmasking interrupts (`wsr.ps`) between units inside `run_alternating_lane` allowed the 100 Hz FreeRTOS `systimer` tick ISR to execute from `.iram0.text` (SRAM1) on the idle core while the active core was executing `transmit_lane1` in SRAM1, stalling the 1-cycle-per-instruction transmit schedule by 1–2 CPU cycles (`L1 Framing = 46` errors per `0.46 s`).
+     - **Fix**: Keep `transmit_lane0` 100% inside SRAM0 (`0x40376E00..0x4037751E < 0x40378000`) and `transmit_lane1` 100% inside SRAM1 (`0x40378000..0x4037871E >= 0x40378000`), leave `capture.c` in Flash (ICache), and wrap the entire `for (unsigned unit = 0; s_streaming_active; unit++)` loop in `run_alternating_lane` with `rsil 15` / `wsr.ps`.
+  2. **Two's Complement Sign-Extension Simultaneous Switching Output (SSO) Ground Bounce**:
+     - Live 10-bit signed ADC samples toggle continuously across the zero crossing (`-1 = 0x3FF = 11_1111_1111` $\leftrightarrow$ `0 = 0x000 = 00_0000_0000`), flipping all 10 bits of $I$ and all 10 bits of $Q$ simultaneously at 120 MHz.
+     - At default `GPIO_DRIVE_CAP_3` (40 mA), all 8 pins of a lane switching `0xFF <-> 0x00` simultaneously injected $dI/dt$ ground bounce into the ESP32-S3 VDD3P3_RTC/CPU ground plane, coupling phase jitter onto the 20 MHz forwarded reference clock (`GPIO 41`) and unlocking the Zynq MMCM (`CLKFBOUT_MULT_F = 60`).
+     - **Fix**:
+       - Set the 16 parallel data GPIOs to `GPIO_DRIVE_CAP_1` (10 mA slew-controlled drive) while keeping `GPIO 41` (20 MHz clock) at `GPIO_DRIVE_CAP_3` (40 mA).
+       - Add a 4-cycle SIMD 20-bit bus-whitening offset (`+0x000556AA`, i.e., $I + 682 = \text{0b10\_1010\_1010}$, $Q + 341 = \text{0b01\_0101\_0101}$) via `ee.vadds.s32 q0..q3, q0..q3, q6` in `transmit_impl.inc`, and subtract `20'h556AA` losslessly in `wifisdr_axis_top.v`. This maps small signals around `0` to complementary alternating checkerboards (4 ones and 4 zeros per byte) and staggers power-of-2 carry boundaries between $I$ and $Q$, achieving **100.0% error-free frame reception (`5,231 fps`, `Lost=0`, `Framing=0`, `MMCM LOCKED`)** across all gain settings (`GAIN 0` through `GAIN 63`).
 
 ---
 

@@ -11,7 +11,7 @@
 `define LINK_MARKER_CYCLES    240
 `define LINK_GROUP_PAIRS      16
 `define LINK_GROUP_BYTES      40
-`define LINK_GROUP_CYCLES     91
+`define LINK_GROUP_CYCLES     95
 `define LINK_HEADER_BYTES     8
 `define LINK_TRAILER_BYTES    8
 

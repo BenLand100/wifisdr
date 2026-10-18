@@ -275,8 +275,10 @@ module wifisdr_axis_top (
     // 6. Sign Extension & 80 MSPS Pacing (10-bit -> 16-bit, 2-out-of-3 cycles @ 120 MHz)
     // -------------------------------------------------------------------------
     // Format: pair[9:0] = I (10-bit signed), pair[19:10] = Q (10-bit signed)
-    wire [15:0] raw_sample_i = {{6{reorder_pair[9]}},  reorder_pair[9:0]};
-    wire [15:0] raw_sample_q = {{6{reorder_pair[19]}}, reorder_pair[19:10]};
+    // Reverse the 20-bit SIMD bus-whitening offset (+0x000556AA) added by transmit_impl.inc
+    wire [19:0] raw_pair     = reorder_pair - 20'h556AA;
+    wire [15:0] raw_sample_i = {{6{raw_pair[9]}},  raw_pair[9:0]};
+    wire [15:0] raw_sample_q = {{6{raw_pair[19]}}, raw_pair[19:10]};
 
     // 80 MSPS rate pacing: 2 samples every 3 cycles of 120 MHz = exactly 80.000 MSPS
     // Only drain reorder output when downstream can accept

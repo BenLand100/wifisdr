@@ -117,9 +117,10 @@ static void *esp32_uart_reader(void *arg) {
 static void send_esp32_cmd(server_ctx_t *ctx, const char *cmd) {
     if (ctx->esp32_uart_fd >= 0) {
         pthread_mutex_lock(&ctx->uart_mutex);
-        write(ctx->esp32_uart_fd, cmd, strlen(cmd));
-        write(ctx->esp32_uart_fd, "\n", 1);
-        tcdrain(ctx->esp32_uart_fd);
+        ssize_t r1 = write(ctx->esp32_uart_fd, cmd, strlen(cmd));
+        ssize_t r2 = write(ctx->esp32_uart_fd, "\n", 1);
+        (void)r1;
+        (void)r2;
         pthread_mutex_unlock(&ctx->uart_mutex);
     }
     printf("[ESP32-CMD] %s\n", cmd);
@@ -229,27 +230,65 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
     }
 }
 
+#define TX_QUEUE_SLOTS 128
+
 typedef struct {
     int client_fd;
     server_ctx_t *ctx;
     volatile bool client_active;
+
+    /* Decoupled Producer-Consumer TX Ring Queue */
+    uint8_t *slot_bufs;
+    size_t slot_stride;
+    size_t slot_len[TX_QUEUE_SLOTS];
+    uint32_t head;
+    uint32_t tail;
+    uint32_t count;
+    pthread_mutex_t mutex;
+    pthread_cond_t cond_not_empty;
+    pthread_cond_t cond_not_full;
+
+    /* Atomic/shared stats updated by TX worker */
+    volatile uint64_t pkts_sent;
+    volatile uint64_t bytes_sent;
 } client_worker_arg_t;
 
 static void *client_cmd_worker(void *arg) {
     client_worker_arg_t *carg = (client_worker_arg_t *)arg;
     int client_fd = carg->client_fd;
     server_ctx_t *ctx = carg->ctx;
+    uint8_t cmd_accum[sizeof(rtl_tcp_cmd_t)];
+    size_t accum_len = 0;
 
     while (g_running && carg->client_active) {
-        rtl_tcp_cmd_t pkt;
-        ssize_t n = recv(client_fd, &pkt, sizeof(pkt), 0);
-        if (n <= 0) break;
-        if (n == sizeof(pkt)) {
+        struct pollfd pfd = {.fd = client_fd, .events = POLLIN};
+        int prc = poll(&pfd, 1, 50);
+        if (prc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (prc == 0) continue;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+
+        ssize_t n = recv(client_fd, cmd_accum + accum_len, sizeof(cmd_accum) - accum_len, MSG_DONTWAIT);
+        if (n <= 0) {
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+            break;
+        }
+        accum_len += (size_t)n;
+        if (accum_len == sizeof(rtl_tcp_cmd_t)) {
+            rtl_tcp_cmd_t pkt;
+            memcpy(&pkt, cmd_accum, sizeof(pkt));
+            accum_len = 0;
             uint32_t val = ntohl(pkt.param);
             handle_client_command(ctx, pkt.cmd, val);
         }
     }
     carg->client_active = false;
+    pthread_mutex_lock(&carg->mutex);
+    pthread_cond_broadcast(&carg->cond_not_empty);
+    pthread_cond_broadcast(&carg->cond_not_full);
+    pthread_mutex_unlock(&carg->mutex);
     return NULL;
 }
 
@@ -263,18 +302,81 @@ static bool send_all(int fd, const uint8_t *data, size_t len, volatile bool *act
             timeout_count = 0;
             continue;
         }
+        if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             struct pollfd pfd = {.fd = fd, .events = POLLOUT};
             int prc = poll(&pfd, 1, 50);
             if (prc > 0 && (pfd.revents & POLLOUT)) continue;
             if (prc == 0) {
                 timeout_count++;
-                if (timeout_count < 20) continue; /* Allow up to 1000ms TCP backpressure */
+                if (timeout_count < 40) continue; /* Allow up to 2000ms TCP backpressure */
             }
         }
         return false;
     }
     return (total == len);
+}
+
+static void *client_tx_worker(void *arg) {
+    client_worker_arg_t *carg = (client_worker_arg_t *)arg;
+    int client_fd = carg->client_fd;
+
+    while (g_running && carg->client_active) {
+        pthread_mutex_lock(&carg->mutex);
+        while (g_running && carg->client_active && carg->count == 0) {
+            pthread_cond_wait(&carg->cond_not_empty, &carg->mutex);
+        }
+        if (!g_running || !carg->client_active || carg->count == 0) {
+            pthread_mutex_unlock(&carg->mutex);
+            break;
+        }
+
+        uint32_t tail = carg->tail;
+        size_t len = carg->slot_len[tail];
+        const uint8_t *ptr = carg->slot_bufs + (size_t)tail * carg->slot_stride;
+        pthread_mutex_unlock(&carg->mutex);
+
+        if (!send_all(client_fd, ptr, len, &carg->client_active)) {
+            carg->client_active = false;
+            pthread_mutex_lock(&carg->mutex);
+            pthread_cond_broadcast(&carg->cond_not_full);
+            pthread_mutex_unlock(&carg->mutex);
+            break;
+        }
+
+        pthread_mutex_lock(&carg->mutex);
+        carg->tail = (tail + 1) % TX_QUEUE_SLOTS;
+        carg->count--;
+        carg->pkts_sent++;
+        carg->bytes_sent += len;
+        pthread_cond_signal(&carg->cond_not_full);
+        pthread_mutex_unlock(&carg->mutex);
+    }
+    return NULL;
+}
+
+static inline void fast_axi_burst_copy(uint32_t * __restrict__ dst, const uint32_t * __restrict__ src, size_t num_words) {
+#if defined(__arm__)
+    size_t burst_words = num_words & ~7UL;
+    if (burst_words > 0) {
+        const uint32_t *end = src + burst_words;
+        __asm__ volatile (
+            "1:\n\t"
+            "ldmia %[s]!, {r4-r10, r12}\n\t"
+            "stmia %[d]!, {r4-r10, r12}\n\t"
+            "cmp %[s], %[e]\n\t"
+            "blo 1b\n\t"
+            : [s] "+r" (src), [d] "+r" (dst)
+            : [e] "r" (end)
+            : "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r12", "cc", "memory"
+        );
+    }
+    for (size_t i = burst_words; i < num_words; i++) {
+        dst[i - burst_words] = src[i - burst_words];
+    }
+#else
+    memcpy(dst, src, num_words * sizeof(uint32_t));
+#endif
 }
 
 static void serve_client(server_ctx_t *ctx, int client_fd) {
@@ -283,7 +385,7 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     /* 1. Configure socket options for high-throughput, low-latency streaming */
     int nodelay = 1;
     setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-    int sndbuf = 2 * 1024 * 1024; // 2 MB TCP send buffer
+    int sndbuf = 4 * 1024 * 1024; // 4 MiB TCP send buffer
     setsockopt(client_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
 
     /* 2. Send RTL-SDR header */
@@ -311,36 +413,44 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
     send_esp32_cmd(ctx, "START");
     send_esp32_cmd(ctx, "GAIN 48");
 
-    /* Start client command receiver thread */
-    pthread_t cmd_th;
-    client_worker_arg_t *carg = (client_worker_arg_t *)malloc(sizeof(client_worker_arg_t));
+    /* Allocate decoupled TX ring queue */
+    client_worker_arg_t *carg = (client_worker_arg_t *)calloc(1, sizeof(client_worker_arg_t));
     carg->client_fd = client_fd;
     carg->ctx = ctx;
     carg->client_active = true;
-    pthread_create(&cmd_th, NULL, client_cmd_worker, carg);
+    carg->slot_stride = ctx->raw16 ? WIFISDR_PACKET_SIZE : (WIFISDR_PACKET_SIZE / 2);
+    carg->slot_bufs = (uint8_t *)malloc(carg->slot_stride * TX_QUEUE_SLOTS);
+    pthread_mutex_init(&carg->mutex, NULL);
+    pthread_cond_init(&carg->cond_not_empty, NULL);
+    pthread_cond_init(&carg->cond_not_full, NULL);
 
-    /* Allocate translation buffer for 8-bit unsigned IQ */
-    size_t max_samples = WIFISDR_PACKET_SIZE;
-    uint8_t *u8_buf = (uint8_t *)malloc(max_samples);
+    /* Start client command receiver and network TX worker threads */
+    pthread_t cmd_th, tx_th;
+    pthread_create(&cmd_th, NULL, client_cmd_worker, carg);
+    pthread_create(&tx_th, NULL, client_tx_worker, carg);
 
     struct timespec ts_init;
     clock_gettime(CLOCK_MONOTONIC, &ts_init);
     uint64_t t_last_diag = (uint64_t)ts_init.tv_sec * 1000ULL + (uint64_t)ts_init.tv_nsec / 1000000ULL;
     uint64_t pkts_in = 0;
-    uint64_t pkts_sent = 0;
-    uint64_t bytes_sent = 0;
+    uint64_t last_pkts_sent = 0;
+    uint64_t last_bytes_sent = 0;
     uint64_t dma_timeouts = 0;
     int consecutive_timeouts = 0;
 
-    /* Ultra-narrow single-channel DC tracking running average (fc ~ 48 Hz at 2.5 MSPS).
-     * Hardware PL sub-ADC engine already eliminates all 16-phase interleaving mismatches
-     * and carrier LO offset prior to decimation; this single-channel tracking eliminates
-     * any residual fractional millivolt offset without notching the baseband spectrum.
+    /* 1st-order high-pass filter (fc ~ 25 kHz) in 32-bit Q14 fixed-point arithmetic.
+     * In a direct-conversion (zero-IF) CMOS receiver like the ESP32-S3, mixer 1/f flicker
+     * noise and thermal LO bleed create a ~27 dB baseband mound spanning +/- 20 kHz around 0 Hz.
+     * A 1st-order high-pass pole at fc ~ 25 kHz has a +6 dB/octave slope below fc that
+     * cancels the -6 dB/octave (1/f^2 power) homodyne flicker mound, restoring a flat
+     * passband floor across the center of the waterfall without a wide notch or mound.
      */
-    int64_t dc_mean_i = 0;
-    int64_t dc_mean_q = 0;
+    int32_t dc_mean_i = 0;
+    int32_t dc_mean_q = 0;
     int32_t err_i = 0;
     int32_t err_q = 0;
+    bool diag_printed = false;
+    uint32_t l1_chunk[1024] __attribute__((aligned(32)));
 
     while (g_running && carg->client_active) {
         const uint8_t *buf = NULL;
@@ -370,14 +480,26 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
         uint64_t now_ms = (uint64_t)ts_now.tv_sec * 1000ULL + (uint64_t)ts_now.tv_nsec / 1000000ULL;
         if (now_ms - t_last_diag >= 1000) {
             uint64_t elapsed_ms = now_ms - t_last_diag;
-            double mb_sec = (double)bytes_sent / (elapsed_ms * 1024.0 * 1024.0 / 1000.0);
+            pthread_mutex_lock(&carg->mutex);
+            uint64_t cur_pkts_sent = carg->pkts_sent;
+            uint64_t cur_bytes_sent = carg->bytes_sent;
+            pthread_mutex_unlock(&carg->mutex);
+            uint64_t delta_pkts = cur_pkts_sent - last_pkts_sent;
+            uint64_t delta_bytes = cur_bytes_sent - last_bytes_sent;
+            last_pkts_sent = cur_pkts_sent;
+            last_bytes_sent = cur_bytes_sent;
+
+            wifisdr_diag_info_t diag;
+            wifisdr_ctrl_get_diag(&ctx->ctrl, &diag);
+
+            double mb_sec = (double)delta_bytes / (elapsed_ms * 1024.0 * 1024.0 / 1000.0);
             double in_msps = ((double)pkts_in * 16384.0) / (elapsed_ms * 1000.0);
-            printf("[rtl_tcp stats] In: %llu pkts (%.2f MSPS), Out: %llu pkts (%.2f MB/s), Timeouts: %llu, Overruns: %llu\n",
-                   (unsigned long long)pkts_in, in_msps, (unsigned long long)pkts_sent, mb_sec,
-                   (unsigned long long)dma_timeouts, (unsigned long long)ctx->ring.overruns);
+            printf("[rtl_tcp stats] In: %llu pkts (%.2f MSPS), Out: %llu pkts / %llu B (%.2f MB/s), PL[frm=%u seq=%u lost=%u disc=%u drop=%u csum=%u/%u]\n",
+                   (unsigned long long)pkts_in, in_msps,
+                   (unsigned long long)delta_pkts, (unsigned long long)delta_bytes, mb_sec,
+                   diag.frame_count, diag.sequence_id, diag.reorder_lost, diag.reorder_discarded,
+                   diag.drop_count, diag.lane0_csum_err, diag.lane1_csum_err);
             pkts_in = 0;
-            pkts_sent = 0;
-            bytes_sent = 0;
             dma_timeouts = 0;
             t_last_diag = now_ms;
         }
@@ -393,87 +515,141 @@ static void serve_client(server_ctx_t *ctx, int client_fd) {
             }
         }
 
-        if (payload_bytes > 0) {
-            if (ctx->raw16) {
-                /* Stream raw 16-bit IQ with residual DC offset tracking */
-                int16_t *s16 = (int16_t *)payload_ptr;
-                size_t num_s = payload_bytes / 2;
-                num_s &= ~1UL;
-                for (size_t s = 0; s < num_s; s += 2) {
-                    int32_t xi = s16[s];
-                    int32_t xq = s16[s + 1];
-
-                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 13;
-                    int32_t yi = xi - (int32_t)((dc_mean_i + 32768) >> 16);
-
-                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 13;
-                    int32_t yq = xq - (int32_t)((dc_mean_q + 32768) >> 16);
-
-                    if (yi < -32768) yi = -32768; else if (yi > 32767) yi = 32767;
-                    if (yq < -32768) yq = -32768; else if (yq > 32767) yq = 32767;
-                    s16[s] = (int16_t)yi;
-                    s16[s + 1] = (int16_t)yq;
-                }
-                if (!send_all(client_fd, payload_ptr, payload_bytes, &carg->client_active)) {
-                    dma_ring_release(&ctx->ring);
-                    break;
-                }
-                pkts_sent++;
-                bytes_sent += payload_bytes;
-            } else {
-                /* Hardware PL already decimates and calibrates sub-ADC offsets; apply ultra-narrow
-                 * EMA tracking (fc ~ 48 Hz at 2.5 MSPS, Shift 13) to eliminate any residual millivolt
-                 * carrier offset, then convert 16-bit signed IQ to 8-bit unsigned RTL-SDR format */
-                const int16_t *s16 = (const int16_t *)payload_ptr;
-                size_t num_s = payload_bytes / 2;
-                if (num_s > max_samples) num_s = max_samples;
-                num_s &= ~1UL; /* Ensure pairs of I and Q */
-
-                if (pkts_sent == 5) {
-                    printf("[diag raw s16] s[0..7]: %d, %d, %d, %d, %d, %d, %d, %d\n",
-                           s16[0], s16[1], s16[2], s16[3], s16[4], s16[5], s16[6], s16[7]);
-                }
-                for (size_t s = 0; s < num_s; s += 2) {
-                    int32_t xi = s16[s];
-                    int32_t xq = s16[s + 1];
-
-                    dc_mean_i += ((int64_t)(xi << 16) - dc_mean_i) >> 12;
-                    int32_t yi = xi - (int32_t)((dc_mean_i + 32768) >> 16);
-
-                    dc_mean_q += ((int64_t)(xq << 16) - dc_mean_q) >> 12;
-                    int32_t yq = xq - (int32_t)((dc_mean_q + 32768) >> 16);
-
-                    /* First-order noise-shaping error feedback eliminates integer truncation bias */
-                    int32_t val_i = yi + err_i;
-                    int vi = ((val_i + 2) >> 2) + 128;
-                    if (vi < 0) vi = 0; else if (vi > 255) vi = 255;
-                    err_i = val_i - ((vi - 128) << 2);
-                    u8_buf[s] = (uint8_t)vi;
-
-                    int32_t val_q = yq + err_q;
-                    int vq = ((val_q + 2) >> 2) + 128;
-                    if (vq < 0) vq = 0; else if (vq > 255) vq = 255;
-                    err_q = val_q - ((vq - 128) << 2);
-                    u8_buf[s + 1] = (uint8_t)vq;
-                }
-
-                if (!send_all(client_fd, u8_buf, num_s, &carg->client_active)) {
-                    dma_ring_release(&ctx->ring);
-                    break;
-                }
-                pkts_sent++;
-                bytes_sent += num_s;
+        if (payload_bytes >= 4) {
+            /* Acquire a destination slot in cached userspace memory */
+            pthread_mutex_lock(&carg->mutex);
+            while (g_running && carg->client_active && carg->count == TX_QUEUE_SLOTS) {
+                pthread_cond_wait(&carg->cond_not_full, &carg->mutex);
             }
+            if (!g_running || !carg->client_active) {
+                pthread_mutex_unlock(&carg->mutex);
+                dma_ring_release(&ctx->ring);
+                break;
+            }
+            uint32_t head = carg->head;
+            uint8_t *dst_buf = carg->slot_bufs + (size_t)head * carg->slot_stride;
+            pthread_mutex_unlock(&carg->mutex);
+
+            /* Rate-adaptive HPF shift to keep cutoff fc ~ 25 kHz across all sample rates */
+            uint32_t rate = ctx->current_rate_hz;
+            int hpf_shift = 4; /* fc = 24.9 kHz at 2.5 MSPS */
+            if (rate >= 15000000) hpf_shift = 7;      /* 20 MSPS */
+            else if (rate >= 7500000) hpf_shift = 6;  /* 10 MSPS */
+            else if (rate >= 3750000) hpf_shift = 5;  /* 5 MSPS */
+
+            size_t num_pairs = payload_bytes / 4;
+            if (num_pairs > (WIFISDR_PACKET_SIZE / 4)) {
+                num_pairs = WIFISDR_PACKET_SIZE / 4;
+            }
+            const uint32_t * __restrict__ p32 = (const uint32_t *)payload_ptr;
+            size_t out_bytes = 0;
+
+            if (ctx->raw16) {
+                uint32_t * __restrict__ out32 = (uint32_t *)dst_buf;
+                int32_t m_i = dc_mean_i;
+                int32_t m_q = dc_mean_q;
+                for (size_t base = 0; base < num_pairs; base += 1024) {
+                    size_t chunk = (num_pairs - base > 1024) ? 1024 : (num_pairs - base);
+                    fast_axi_burst_copy(l1_chunk, p32 + base, chunk);
+                    for (size_t i = 0; i < chunk; i++) {
+                        uint32_t w = l1_chunk[i];
+                        int32_t xi = (int16_t)(w & 0xFFFFU);
+                        int32_t xq = (int16_t)(w >> 16);
+
+                        m_i += ((xi << 14) - m_i) >> hpf_shift;
+                        int32_t yi = xi - ((m_i + 8192) >> 14);
+
+                        m_q += ((xq << 14) - m_q) >> hpf_shift;
+                        int32_t yq = xq - ((m_q + 8192) >> 14);
+
+                        if (yi < -32768) yi = -32768; else if (yi > 32767) yi = 32767;
+                        if (yq < -32768) yq = -32768; else if (yq > 32767) yq = 32767;
+                        out32[base + i] = ((uint32_t)(uint16_t)yi) | (((uint32_t)(uint16_t)yq) << 16);
+                    }
+                }
+                dc_mean_i = m_i;
+                dc_mean_q = m_q;
+                out_bytes = num_pairs * 4;
+            } else {
+                uint16_t * __restrict__ out16 = (uint16_t *)dst_buf;
+                int32_t m_i = dc_mean_i;
+                int32_t m_q = dc_mean_q;
+                int32_t e_i = err_i;
+                int32_t e_q = err_q;
+
+                for (size_t base = 0; base < num_pairs; base += 1024) {
+                    size_t chunk = (num_pairs - base > 1024) ? 1024 : (num_pairs - base);
+                    fast_axi_burst_copy(l1_chunk, p32 + base, chunk);
+                    if (!diag_printed && pkts_in >= 6 && base == 0) {
+                        const int16_t *s16 = (const int16_t *)l1_chunk;
+                        printf("[diag raw s16] s[0..7]: %d, %d, %d, %d, %d, %d, %d, %d\n",
+                               s16[0], s16[1], s16[2], s16[3], s16[4], s16[5], s16[6], s16[7]);
+                        diag_printed = true;
+                    }
+                    for (size_t i = 0; i < chunk; i++) {
+                        uint32_t w = l1_chunk[i];
+                        int32_t xi = (int16_t)(w & 0xFFFFU);
+                        int32_t xq = (int16_t)(w >> 16);
+
+                        m_i += ((xi << 14) - m_i) >> hpf_shift;
+                        int32_t yi = xi - ((m_i + 8192) >> 14);
+
+                        m_q += ((xq << 14) - m_q) >> hpf_shift;
+                        int32_t yq = xq - ((m_q + 8192) >> 14);
+
+                        /* First-order noise-shaping error feedback eliminates integer truncation bias */
+                        int32_t val_i = yi + e_i;
+                        int vi = ((val_i + 2) >> 2) + 128;
+                        if (vi < 0) vi = 0; else if (vi > 255) vi = 255;
+                        e_i = val_i - ((vi - 128) << 2);
+
+                        int32_t val_q = yq + e_q;
+                        int vq = ((val_q + 2) >> 2) + 128;
+                        if (vq < 0) vq = 0; else if (vq > 255) vq = 255;
+                        e_q = val_q - ((vq - 128) << 2);
+
+                        out16[base + i] = (uint16_t)((uint8_t)vi | ((uint16_t)(uint8_t)vq << 8));
+                    }
+                }
+
+                dc_mean_i = m_i;
+                dc_mean_q = m_q;
+                err_i = e_i;
+                err_q = e_q;
+                out_bytes = num_pairs * 2;
+            }
+
+            /* Release hardware DMA slot immediately before waking network TX thread */
+            dma_ring_release(&ctx->ring);
+
+            pthread_mutex_lock(&carg->mutex);
+            carg->slot_len[head] = out_bytes;
+            carg->head = (head + 1) % TX_QUEUE_SLOTS;
+            carg->count++;
+            pthread_cond_signal(&carg->cond_not_empty);
+            pthread_mutex_unlock(&carg->mutex);
+            continue;
         }
 
         dma_ring_release(&ctx->ring);
     }
 
+    /* Cleanly shut down worker threads without POSIX thread cancellation */
     carg->client_active = false;
-    pthread_cancel(cmd_th);
+    shutdown(client_fd, SHUT_RDWR);
+    pthread_mutex_lock(&carg->mutex);
+    pthread_cond_broadcast(&carg->cond_not_empty);
+    pthread_cond_broadcast(&carg->cond_not_full);
+    pthread_mutex_unlock(&carg->mutex);
+
+    pthread_join(tx_th, NULL);
     pthread_join(cmd_th, NULL);
+
+    pthread_mutex_destroy(&carg->mutex);
+    pthread_cond_destroy(&carg->cond_not_empty);
+    pthread_cond_destroy(&carg->cond_not_full);
+    free(carg->slot_bufs);
     free(carg);
-    free(u8_buf);
     close(client_fd);
 
     /* Stop streaming and DMA on client disconnect */
@@ -599,6 +775,10 @@ int main(int argc, char *argv[]) {
     printf("=======================================================\n\n");
 
     while (g_running) {
+        struct pollfd spfd = {.fd = server_fd, .events = POLLIN};
+        int prc = poll(&spfd, 1, 100);
+        if (prc <= 0) continue;
+
         struct sockaddr_in caddr;
         socklen_t clen = sizeof(caddr);
         int client_fd = accept(server_fd, (struct sockaddr *)&caddr, &clen);

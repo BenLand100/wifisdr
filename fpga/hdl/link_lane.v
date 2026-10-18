@@ -59,7 +59,7 @@ module link_lane #(
     localparam MARKER_MIN_LATE = 237;   // ... in the later period
     localparam FIRST_HEADER_CYCLE = 243;
     localparam FIRST_PAYLOAD_CYCLE = 263;
-    localparam GROUP_GAP = 13;          // hold of a group's last byte inside a fragment
+    localparam GROUP_GAP = 17;          // hold of a group's last byte inside a fragment
 
     reg [2:0]  state = IDLE;
     reg [16:0] cycle = 0;               // cycle of the earlier period
@@ -100,7 +100,7 @@ module link_lane #(
 
     // Hold time of the byte after the last group, per the kernel's trailer
     // path from each fragment.
-    wire [6:0] trailer_gap = fragment == 0 ? 67 : fragment == 1 ? 46 : fragment == 2 ? 28 : 8;
+    wire [6:0] trailer_gap = fragment == 0 ? 67 : fragment == 1 ? 45 : fragment == 2 ? 28 : 8;
 
     // Next non-empty fragment and the cost of moving to it.
     reg [1:0] following;
@@ -122,12 +122,10 @@ module link_lane #(
             // Last payload write, through fragment dispatch and priming, to
             // the next fragment's first write.
             case (following)
-                1: dispatch_cost = 50;
-                2: dispatch_cost = 47 + (fragment == 0 ? 21 : 0);
-                3: dispatch_cost = 49 + (fragment < 1 ? 21 : 0) + (fragment < 2 ? 18 : 0);
+                1: dispatch_cost = 54;
+                2: dispatch_cost = (groups[following] > 1 ? 7'd54 : 7'd53) + (fragment == 0 ? 7'd21 : 7'd0);
+                3: dispatch_cost = (groups[following] > 1 ? 7'd56 : 7'd55) + (fragment < 1 ? 7'd21 : 7'd0) + (fragment < 2 ? 7'd17 : 7'd0);
             endcase
-            if (groups[following] > 1)
-                dispatch_cost = dispatch_cost + 3;
         end
         hold_cycles = 2;
         if (group_byte == 39) begin
@@ -140,7 +138,7 @@ module link_lane #(
 
     always @(posedge clk)
         last_hold <= group_at + 1 < groups[fragment]
-                         ? 7'd13 + ((group_at == 0 && groups[fragment] >= 3) ? 1 : 0)
+                         ? 7'd17 + ((group_at == 0 && groups[fragment] >= 3) ? 1 : 0)
                      : have_following ? dispatch_cost
                      : trailer_gap;
 

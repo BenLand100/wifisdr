@@ -51,7 +51,7 @@ void link_gpio_init(void)
         gpio_reset_pin((gpio_num_t)pin);
         gpio_set_direction((gpio_num_t)pin, GPIO_MODE_OUTPUT);
         gpio_set_pull_mode((gpio_num_t)pin, GPIO_FLOATING);
-        gpio_set_drive_capability((gpio_num_t)pin, GPIO_DRIVE_CAP_3);
+        gpio_set_drive_capability((gpio_num_t)pin, GPIO_DRIVE_CAP_1);
     }
     link_gpio_set_mode(false);
     link_gpio_write_all(0x0000);

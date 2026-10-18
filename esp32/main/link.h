@@ -32,7 +32,7 @@ extern "C" {
 #define LINK_MARKER_CYCLES    240u
 #define LINK_GROUP_PAIRS      16u
 #define LINK_GROUP_BYTES      40u
-#define LINK_GROUP_CYCLES     91u
+#define LINK_GROUP_CYCLES     95u
 #define LINK_HEADER_BYTES     8u
 #define LINK_TRAILER_BYTES    8u
 

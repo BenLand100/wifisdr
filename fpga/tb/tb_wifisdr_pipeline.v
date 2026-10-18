@@ -130,12 +130,12 @@ module tb_wifisdr_pipeline;
                 num_frags = 1;
                 frag_groups[0] = num_groups;
                 frag_dispatch[0] = 0;
-                frag_trailer[0] = 46;
+                frag_trailer[0] = 45;
             end else begin
                 num_frags = 2;
                 frag_groups[0] = (16384 - first_idx) / 16;
                 frag_groups[1] = num_groups - frag_groups[0];
-                frag_dispatch[0] = 50;
+                frag_dispatch[0] = 54;
                 frag_trailer[0] = 0;
                 frag_dispatch[1] = 0;
                 frag_trailer[1] = 28;
@@ -190,7 +190,7 @@ module tb_wifisdr_pipeline;
                     for (p = 0; p < 16; p = p + 1) begin
                         iv = (seq_num * 100 + g_total * 16 + p) & 10'h3FF;
                         qv = (seq_num * 100 + g_total * 16 + p + 50) & 10'h3FF;
-                        grp_pair[p] = {qv, iv};
+                        grp_pair[p] = ({qv, iv} + 20'h556AA) & 20'hFFFFF;
                         exp_i[exp_base_idx + g_total*16 + p] = iv;
                         exp_q[exp_base_idx + g_total*16 + p] = qv;
                     end
@@ -220,13 +220,13 @@ module tb_wifisdr_pipeline;
                     drive_val = grp_bytes[39];
                     csum = csum + {16'b0, drive_val, grp_bytes[38]};
                     if (fg == 0 && frag_groups[fr] >= 3) begin
-                        repeat (14) begin
+                        repeat (18) begin
                             @(negedge dut.clk_240m); #1;
                             if (lane_num == 0) lane0_data = drive_val;
                             else               lane1_data = drive_val;
                         end
                     end else if (fg < frag_groups[fr] - 1) begin
-                        repeat (13) begin
+                        repeat (17) begin
                             @(negedge dut.clk_240m); #1;
                             if (lane_num == 0) lane0_data = drive_val;
                             else               lane1_data = drive_val;
