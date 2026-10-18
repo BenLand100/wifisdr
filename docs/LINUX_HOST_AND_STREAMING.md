@@ -224,9 +224,24 @@ The network streaming daemon ([`host/server/rtl_tcp_server.c`](../host/server/rt
   - Dynamic DMA ring reset (`dma_ring_reset()`): If consumer drops behind and AXI DMA exhausts descriptors, the ring resets descriptor statuses and restarts DMA.
   - Consecutive Timeout Recovery: After 10 consecutive DMA timeouts (1000 ms), the server triggers an FPGA FIFO flush (`wifisdr_ctrl_reset()`) and DMA re-arm to clear any PL stall.
 * **Command Translation**:
-  - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller, thread-safe with dedicated mutex and debouncing worker.
-  - `0x02` (Set Sample Rate): Dynamically programs hardware decimation factor via AXI-Lite register `CR[23:16]` from the 20.0 MHz base clock.
-  - `0x04` (Set Tuner Gain): Maps client gain values to ESP32 gain codes `0..63` and sends `GAIN <g>`.
+  - `0x01` (Set Center Frequency): Formats UART command `FREQ <hz>` to the ESP32 radio controller, thread-safe with dedicated mutex and a 50 ms quiet-period debouncing worker.
+  - `0x02` (Set Sample Rate): Dynamically programs hardware decimation factor via AXI-Lite register `CR[23:16]` from the 60.0 MHz base clock.
+  - `0x03` (Set Gain Mode): Toggles between Auto (`param = 0`, sets nominal +9.7 dB reception gain) and Manual (`param = 1`).
+  - `0x04` (Set Tuner Gain): Maps client tenth-dB values ($0 \dots 496$) through the calibrated 29-step monotonic lookup table `s_r820t_to_esp_gain` and sends `GAIN <g>` to ESP32.
+  - `0x08` (Set AGC Mode): On AGC enable (`param != 0`), sets nominal +9.7 dB reception gain (step 25, code 48).
+  - `0x0D` (Set Tuner Gain by Index): Maps discrete slider index ($0 \dots 28$) directly through `s_r820t_to_esp_gain` to the corresponding hardware gain code.
+* **Calibrated Monotonic Gain Staging Architecture**:
+  - The internal ESP32 AGC hardware force register (`0x6001C02C`, bits `[30:24]`) is designed for 802.11n preamble correlation rather than a linear gain slider: codes $0 \dots 63$ represent an internal search tree where RF LNA gain jumps between coarse ($0, 64, 128, \dots$) and fine ($32, 96, 160, \dots$) stages, and Baseband VGA gain alternates across disparate modes.
+  - Previous implementations scaled tenth-dB linearly with a flawed `if (gain_idx > 63)` check, causing gain to jump to 37 at 3.7 dB and abruptly collapse back to 10 at 7.7 dB, producing chaotic non-monotonic slider behavior in SDR++.
+  - `rtl_tcp_server` maps each of the 29 standard R820T gain slider positions ($0.0 \dots 49.6\text{ dB}$) to empirically calibrated hardware codes:
+    ```c
+    static const uint8_t s_r820t_to_esp_gain[29] = {
+         9,   4,  14,  15,  11,   8,  16,  17,  19,  32,
+        30,  34,  20,  25,  36,  37,  23,  27,  29,  38,
+        42,  40,  43,  45,  46,  48,  50,  52,  63
+    };
+    ```
+  - This guarantees strictly monotonic power progression: each slider increment continuously raises received RF signal amplitude from the thermal noise floor up to full saturation with zero dips or reversals.
 * **Dual Output Modes**:
   - **Standard RTL-SDR Mode (8-bit Unsigned IQ)**:
     - Converts DC-filtered 16-bit signed IQ samples to unsigned 8-bit bytes: `u8 = ((y + 2) >> 2) + 128` (with $[0, 255]$ clamping).

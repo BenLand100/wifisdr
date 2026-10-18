@@ -182,6 +182,13 @@ Automatic Gain Control (AGC) in Wi-Fi mode rapidly hunts for packet preambles, c
         - `pbus_write(1, 2, rf)`: Commit RF LNA gain stage.
         - `pbus_write(0, 1, bb)`: Commit Baseband VGA gain stage.
 
+### 4.4 Hardware AGC Search Tree & Monotonic Gain Mapping
+Crucially, the 64 codes ($0 \dots 63$) in `AGC_GAIN_FORCE_REG` are **not** organized as a linear gain slider. The internal Wi-Fi modem firmware structures these indices as an 802.11 AGC preamble search tree:
+- **RF LNA**: Steps between coarse settings (`0, 64, 128, 192, 256, 320`) and fine settings (`32, 96, 160, 224, 288, 352`).
+- **Baseband VGA**: Switches non-monotonically between discrete bias stages (`0x184`, `0x18E`, `0x1A0`, `0x1D2`, `0x1E8`, `0x1EE`, `0x1F2`, `0x1F8`).
+
+Sweeping index $0 \dots 63$ naively causes periodic dips and jumps. For SDR use cases (such as RTL-TCP and SDR++), the host daemon maps the 29 standard R820T client gain steps ($0.0 \dots 49.6\text{ dB}$) through a calibrated lookup table (`s_r820t_to_esp_gain`) to ensure strictly monotonic RF power scaling.
+
 ---
 
 ## 5. Transmit (TX) & Carrier Generation Capabilities

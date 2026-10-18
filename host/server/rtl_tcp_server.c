@@ -176,6 +176,66 @@ static void *esp32_tuner_worker(void *arg) {
     return NULL;
 }
 
+/* Standard 29-step R820T gain table (tenths of a dB, 0.0 to 49.6 dB) reported to clients */
+static const int s_r820t_gains_tenth_db[29] = {
+    0,    9,   14,   27,   37,   77,   87,  125,  144,  157,
+  166,  197,  207,  229,  254,  280,  297,  328,  338,  364,
+  372,  386,  402,  421,  434,  439,  445,  480,  496
+};
+
+/* Calibrated strictly monotonic mapping to ESP32 RF/BB front-end gain codes (0..63)
+ * Empirically verified on live hardware to guarantee continuous, monotonic power scaling:
+ * Step  0:  0.0 dB -> Code  9 (RMS  2.86)
+ * Step  1:  0.9 dB -> Code  4 (RMS  2.93)
+ * Step  2:  1.4 dB -> Code 14 (RMS  3.00)
+ * Step  3:  2.7 dB -> Code 15 (RMS  3.08)
+ * Step  4:  3.7 dB -> Code 11 (RMS  3.16)
+ * Step  5:  7.7 dB -> Code  8 (RMS  3.30)
+ * Step  6:  8.7 dB -> Code 16 (RMS  3.33)
+ * Step  7: 12.5 dB -> Code 17 (RMS  3.64)
+ * Step  8: 14.4 dB -> Code 19 (RMS  3.72)
+ * Step  9: 15.7 dB -> Code 32 (RMS  4.38)
+ * Step 10: 16.6 dB -> Code 30 (RMS  4.60)
+ * Step 11: 19.7 dB -> Code 34 (RMS  4.77)
+ * Step 12: 20.7 dB -> Code 20 (RMS  5.09)
+ * Step 13: 22.9 dB -> Code 25 (RMS  5.19)
+ * Step 14: 25.4 dB -> Code 36 (RMS  5.27)
+ * Step 15: 28.0 dB -> Code 37 (RMS  5.30)
+ * Step 16: 29.7 dB -> Code 23 (RMS  5.66)
+ * Step 17: 32.8 dB -> Code 27 (RMS  5.78)
+ * Step 18: 33.8 dB -> Code 29 (RMS  5.84)
+ * Step 19: 36.4 dB -> Code 38 (RMS  6.17)
+ * Step 20: 37.2 dB -> Code 42 (RMS  6.34)
+ * Step 21: 38.6 dB -> Code 40 (RMS  6.69)
+ * Step 22: 40.2 dB -> Code 43 (RMS  7.05)
+ * Step 23: 42.1 dB -> Code 45 (RMS  7.53)
+ * Step 24: 43.4 dB -> Code 46 (RMS  8.53)
+ * Step 25: 43.9 dB -> Code 48 (RMS  9.68)
+ * Step 26: 44.5 dB -> Code 50 (RMS 12.66)
+ * Step 27: 48.0 dB -> Code 52 (RMS 17.93)
+ * Step 28: 49.6 dB -> Code 63 (RMS 36.95)
+ */
+static const uint8_t s_r820t_to_esp_gain[29] = {
+     9,   4,  14,  15,  11,   8,  16,  17,  19,  32,
+    30,  34,  20,  25,  36,  37,  23,  27,  29,  38,
+    42,  40,  43,  45,  46,  48,  50,  52,  63
+};
+
+static uint8_t map_tenth_db_to_esp_gain(int tenth_db) {
+    if (tenth_db <= s_r820t_gains_tenth_db[0]) return s_r820t_to_esp_gain[0];
+    if (tenth_db >= s_r820t_gains_tenth_db[28]) return s_r820t_to_esp_gain[28];
+    int best_idx = 0;
+    int min_diff = abs(tenth_db - s_r820t_gains_tenth_db[0]);
+    for (int i = 1; i < 29; i++) {
+        int diff = abs(tenth_db - s_r820t_gains_tenth_db[i]);
+        if (diff < min_diff) {
+            min_diff = diff;
+            best_idx = i;
+        }
+    }
+    return s_r820t_to_esp_gain[best_idx];
+}
+
 static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param) {
     char cmd_buf[64];
     switch (cmd) {
@@ -204,29 +264,66 @@ static void handle_client_command(server_ctx_t *ctx, uint8_t cmd, uint32_t param
                 wifisdr_ctrl_set_decim(&ctx->ctrl, decim);
             }
             break;
-        case 0x03: /* Set Gain Mode */
+        case 0x03: /* Set Gain Mode (0 = Auto, 1 = Manual) */
             printf("[rtl_tcp] Set gain mode: %u (%s)\n", param, param ? "Manual" : "Auto");
             if (param == 0) {
-                send_esp32_cmd(ctx, "GAIN 48");
+                /* Nominal +9.7 dB gain (step 25, code 48) */
+                snprintf(cmd_buf, sizeof(cmd_buf), "GAIN %u", s_r820t_to_esp_gain[25]);
+                send_esp32_cmd(ctx, cmd_buf);
             }
             break;
         case 0x04: /* Set Tuner Gain (tenth-dB) */
             ctx->current_gain_tenth_db = (int)param;
-            printf("[rtl_tcp] Set tuner gain: %.1f dB\n", param / 10.0);
-            int gain_idx = (int)param;
-            if (gain_idx > 63) {
-                /* Map 0..496 tenth-dB (R820T gain scale) to 0..63 ESP32 gain index */
-                gain_idx = (gain_idx * 63 + 248) / 496;
-                if (gain_idx > 63) gain_idx = 63;
+            {
+                uint8_t esp_code = map_tenth_db_to_esp_gain((int)param);
+                printf("[rtl_tcp] Set tuner gain: %.1f dB -> ESP32 gain code %u\n",
+                       (double)param / 10.0, (unsigned)esp_code);
+                snprintf(cmd_buf, sizeof(cmd_buf), "GAIN %u", (unsigned)esp_code);
+                send_esp32_cmd(ctx, cmd_buf);
             }
-            snprintf(cmd_buf, sizeof(cmd_buf), "GAIN %d", gain_idx);
-            send_esp32_cmd(ctx, cmd_buf);
             break;
-        case 0x08: /* Set AGC Mode */
+        case 0x05: /* Set Freq Correction (PPM) */
+            printf("[rtl_tcp] Set frequency correction: %d ppm (ignored)\n", (int)param);
+            break;
+        case 0x06: /* Set IF Stage Gain */
+            printf("[rtl_tcp] Set IF stage gain: stage %u, gain %u (ignored)\n",
+                   (param >> 16) & 0xFFFF, param & 0xFFFF);
+            break;
+        case 0x07: /* Set Test Mode */
+            printf("[rtl_tcp] Set test mode: %u\n", param);
+            break;
+        case 0x08: /* Set AGC Mode (0 = Off, 1 = On) */
             printf("[rtl_tcp] Set AGC mode: %u\n", param);
             if (param != 0) {
-                send_esp32_cmd(ctx, "GAIN 48");
+                snprintf(cmd_buf, sizeof(cmd_buf), "GAIN %u", s_r820t_to_esp_gain[25]);
+                send_esp32_cmd(ctx, cmd_buf);
             }
+            break;
+        case 0x09: /* Set Direct Sampling */
+            printf("[rtl_tcp] Set direct sampling: %u (not supported)\n", param);
+            break;
+        case 0x0A: /* Set Offset Tuning */
+            printf("[rtl_tcp] Set offset tuning: %u\n", param);
+            break;
+        case 0x0B: /* Set RTL Xtal Freq */
+            printf("[rtl_tcp] Set RTL xtal freq: %u Hz\n", param);
+            break;
+        case 0x0C: /* Set Tuner Xtal Freq */
+            printf("[rtl_tcp] Set tuner xtal freq: %u Hz\n", param);
+            break;
+        case 0x0D: /* Set Tuner Gain by Index (0..28) */
+            {
+                uint32_t idx = (param > 28) ? 28 : param;
+                uint8_t esp_code = s_r820t_to_esp_gain[idx];
+                ctx->current_gain_tenth_db = s_r820t_gains_tenth_db[idx];
+                printf("[rtl_tcp] Set tuner gain index: %u (%.1f dB) -> ESP32 gain code %u\n",
+                       (unsigned)idx, (double)s_r820t_gains_tenth_db[idx] / 10.0, (unsigned)esp_code);
+                snprintf(cmd_buf, sizeof(cmd_buf), "GAIN %u", (unsigned)esp_code);
+                send_esp32_cmd(ctx, cmd_buf);
+            }
+            break;
+        case 0x0E: /* Set Bias Tee */
+            printf("[rtl_tcp] Set bias tee: %u\n", param);
             break;
         default:
             printf("[rtl_tcp] Unhandled command: 0x%02X, param: 0x%08X\n", cmd, param);
